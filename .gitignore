@@ -3,3 +3,6 @@ clean_venv/
 framework.egg-info/
 .pytest_cache/
 __pycache__/
+*.lib
+*.dll
+.env

@@ -17,3 +17,6 @@ pymilvus==2.2.8
 sentence-transformers==2.7.0
 PyMuPDF==1.21.1
 fastapi-utils==0.2.1
+
+# Claude-powered RAG
+anthropic==0.18.1  # Latest version compatible with Python 3.8

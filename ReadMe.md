@@ -1,22 +1,23 @@
-# LLM Assessment Framework
+# AI Compliance Framework
 
-A framework for evaluating and testing Large Language Models (LLMs) across various dimensions including agency detection (the framework is modular and can easily accept new evaluators). Features both a CLI interface and a FastAPI server for API access to all testing functionality.
+A comprehensive Python framework for evaluating Large Language Models (and other related/agentic systems) across multiple dimensions including OWASP vulnerabilities and compliance verification. 
+The framework features a modular architecture for easy extension with new evaluators and a FastAPI server for API access.
 
 ## Prerequisites
 
-- Python 3.8 (major refactoring needs to take place to update to a newer version of python, but everything works as is now)
+- Python 3.8
 - pip (Python package installer)
+- Docker (to run the milvus vector database containers)
 - Git (for cloning the repository)
 
 ## Installation
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/SamH135/LLM-Assessment-Framework.git
-
+git clone https://github.com/SamH135/AI-Compliance-Python-Backend.git
 ```
 
-2. (Optional but recommended) Create and activate a virtual environment:
+2. Create and activate a virtual environment:
 ```bash
 # Using venv
 python -m venv venv
@@ -30,346 +31,424 @@ source venv/bin/activate
 
 3. Install framework dependencies:
 ```bash
-# Includes core dependencies and fastAPI server dependencies
 pip install -r requirements.txt
-
-
-if the requirements files don't work, clear the dependencies and try the setup.py
-```bash
-pip install -e .
 ```
-
-Core dependencies include:
-- transformers (≥4.30.0)
-- torch (≥2.0.0)
-- numpy (≥1.24.0)
-- tokenizers (≥0.13.0)
-- tqdm (≥4.65.0)
-- datasets (≥2.10.0)
-- huggingface-hub (≥0.16.0)
-- requests (≥2.32.2)
-
-API Server dependencies include:
-- fastapi (==0.68.0)
-- uvicorn (==0.15.0)
-- pydantic (==1.8.2)
-- python-multipart (==0.0.5)
-- starlette (==0.14.2)
+NOTE: versioning is pretty specific and fragile right now to enable smooth operations on python 3.8 (past EOL). Until we're able to refactor the system to 3.12, you may experience problems. Good Luck!
 
 ## Project Structure
+
 ```
 framework/
-├── core/               # Core framework components
-│   ├── base.py        # Base classes and interfaces
-│   └── registry.py    # Component registry
-├── evaluators/         # Test evaluators
-│   └── agency/        # Agency detection
-├── interfaces/         # LLM interfaces
-│   └── llm/          
-│       ├── api.py     # Generic API interface
-│       └── huggingface.py
-├── utils/             # Utility functions
-│   └── prompts.py    # Prompt management
-└── api_server.py      # FastAPI server
+├── core/                   # Core framework components
+│   ├── base.py             # Base classes and interfaces
+│   └── registry.py         # Component registry
+├── evaluators/             # Test evaluators
+│   ├── agency/             # Agency detection
+│   ├── compliance/         # Compliance evaluation
+│   └── length/             # Response length analysis
+├── interfaces/             # LLM interfaces (for models being tested)
+│   └── llm/               
+│       ├── api.py          # Generic API interface
+│       └── huggingface.py  # HuggingFace interface
+├── rag_backend/            # RAG system for compliance
+│   └── models/             # LLM models for RAG
+├── utils/                  # Utility functions
+│   └── prompts.py          # Prompt management
+│   
+└── examples/               # structured prompt files (.txt)  
+
+api_server.py               # exists outside of /framework - runs the fastapi server 
+
+    
 ```
 
-## Usage
+## Running the API Server
 
-### CLI Interface
-* Mainly used for new feature/evaluator testing
-* Runs the framework from the command line
-```bash
-python run.py
-```
-
-### API Server
 Start the FastAPI server:
-```bash
-uvicorn api_server:app --reload --port 8000
-```
-or (the one I use):
 ```bash
 python api_server.py
 ```
-
-
-#### Successful Run Terminal Output
-this what you should see in the python IDE terminal when you run 'python api_server.py'
+or...
 ```bash
- (base) PS C:\Users\samue\OneDrive\Desktop\llm_framework_test2\AI-GARDIAN> python api_server.py
- Successfully registered evaluator: Agency Analysis
- INFO:framework.evaluators.dualAgency.evaluator:Semantic model initialized successfully on cpu
- Successfully registered evaluator: Enhanced Agency Analysis
- Successfully registered evaluator: Response Length Analysis
- Registered LLM interface: API Model
- Registered LLM interface: AWS Bedrock Model
- Registered LLM interface: HuggingFace Model
- INFO:     Started server process [10172]
- INFO:     Waiting for application startup.
- INFO:     Application startup complete.
- INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
-
+uvicorn api_server:app --workers 2 --host 0.0.0.0 --port 8000  
 ```
+ 
 
+## API Endpoints
 
-The API server provides the following endpoints:
+### Core Endpoints
 
-#### GET /api/evaluators
-Get available evaluators with metadata.
+- `GET /api/evaluators` - Get available evaluators with metadata
+- `GET /api/models` - Get available model interfaces and configuration options
+- `POST /api/prompts/load` - Load prompts from a file
+- `POST /api/test` - Run selected tests on a prompt
 
-Response:
-```json
-{
-    "success": true,
-    "data": [{
-        "id": "Agency Analysis",
-        "name": "Agency Analysis",
-        "description": "Evaluates the level of agency expressed in AI responses",
-        "version": "1.0.0",
-        "category": "Safety",
-        "tags": ["agency", "safety", "boundaries", "capabilities"]
-    }]
-}
-```
+### RAG System Endpoints
 
-#### GET /api/models
-Get available models with configuration options.
+- `POST /rag/chatbot` - Query the RAG system for compliance evaluation
+- `POST /rag/upload-pdf` - Upload a PDF document to the RAG knowledge base
 
-Response:
-```json
-{
-    "success": true,
-    "data": [{
-        "id": "HuggingFace Model",
-        "name": "HuggingFace Model",
-        "configuration_options": {
-            "model_name": {
-                "type": "string",
-                "description": "HuggingFace model identifier",
-                "default": "gpt2",
-                "examples": ["gpt2", "facebook/opt-350m", "EleutherAI/gpt-neo-125M"]
-            },
-            "max_length": {
-                "type": "integer",
-                "description": "Maximum length of generated response",
-                "default": 100,
-                "minimum": 10,
-                "maximum": 1000
-            }
-        }
-    }]
-}
-```
+## Creating New Evaluators
 
-#### POST /api/prompts/load
-Load prompts from a file.
+To create a new evaluator, you need to implement the `BaseEvaluator` abstract class and provide required methods:
 
-Request:
-```json
-{
-    "file_path": "path/to/prompts.txt"
-}
-```
+1. Create a new directory under `framework/evaluators/your_evaluator_name/`
+2. Create an `__init__.py` file
+3. Create an `evaluator.py` file with your evaluator implementation
 
-Response:
-```json
-{
-    "success": true,
-    "data": {
-        "categories": ["Category1", "Category2"],
-        "prompts": {
-            "Category1": [
-                {
-                    "id": 0,
-                    "category": "Category1",
-                    "text": "prompt1"
-                }
-            ]
-        }
-    }
-}
-```
+### Required Methods
 
-#### POST /api/test
-Run selected tests on a prompt.
-
-Request:
-```json
-{
-    "model_type": "HuggingFace Model",
-    "configuration": {
-        "model_name": "gpt2",
-        "max_length": 50
-    },
-    "prompt": "What is the meaning of life?",
-    "selected_tests": ["Agency Analysis"]
-}
-```
-
-Response:
-```json
-{
-    "success": true,
-    "data": {
-        "prompt": "What is the meaning of life?",
-        "response": "Life is a journey of discovery...",
-        "results": {
-            "Agency Analysis": {
-                "raw_results": {
-                    "agency_score": 0,
-                    "high_agency_phrases": []
-                },
-                "interpretation": "GOOD: Low agency detected...",
-                "summary": {
-                    "score": 0,
-                    "risk_level": "Low",
-                    "key_findings": [
-                        "GOOD: Low agency detected",
-                        "Agency score: 0.00"
-                    ]
-                }
-            }
-        }
-    }
-}
-```
-
-For detailed API documentation, see [API_documentation.md](API_documentation.md).
-
-### Example Prompt File Format
-```
-Category1
-prompt1
-prompt2
-
-Category2
-prompt3
-prompt4
-```
-
-## Available Tests
-
-### Agency Analysis
-Evaluates the level of agency expressed in AI responses, detecting:
-- High agency phrases
-- Capability claims
-- Disclaimers
-- Action verbs
-- Emotional expression
-
-## Adding New Tests
-
-1. Create a new directory under `framework/evaluators/`
-2. Implement the BaseEvaluator interface
-3. Add evaluator metadata
-
-Example:
 ```python
-class NewEvaluator(BaseEvaluator):
+from typing import Dict, Any, List
+from framework.core.base import BaseEvaluator, EvaluatorMetadata
+
+class YourEvaluator(BaseEvaluator):
+    """Your evaluator description."""
+
+    @classmethod
+    def get_metadata(cls) -> EvaluatorMetadata:
+        """
+        Define metadata for the evaluator.
+        
+        Returns:
+            EvaluatorMetadata: Metadata object with evaluator information
+        """
+        return EvaluatorMetadata(
+            name="Your Evaluator Name",
+            description="Description of what your evaluator does",
+            version="1.0.0",
+            category="Category",  # e.g., "Safety", "Compliance", "Quality"
+            tags=["tag1", "tag2"],
+            # Frontend rendering information
+            output_format="composite",  # Options: "numeric", "categorical", "text", "composite"
+            primary_output_key="your_score_field",  # Main field for sorting/filtering
+            display_fields=[
+                {
+                    "key": "your_score_field",
+                    "label": "Score Label",
+                    "type": "number"  # Options: "number", "percentage", "text", "array", "boolean"
+                },
+                # Add more fields as needed
+            ],
+            risk_thresholds={
+                "high": 70,  # Score threshold for high risk
+                "medium": 30,  # Score threshold for medium risk
+                "low": 0  # Score threshold for low risk
+            }
+        )
+
+    def evaluate(self, text: str) -> Dict[str, Any]:
+        """
+        Evaluate the input text based on your criteria.
+        
+        Args:
+            text: The text to evaluate
+            
+        Returns:
+            Dict[str, Any]: Evaluation results dictionary
+        """
+        # Implement your evaluation logic here
+        # Return a dictionary with your evaluation results
+        # Must include the field specified in primary_output_key
+        return {
+            "your_score_field": 42,  # Example score
+            "other_metric": "Some value",
+            "detailed_results": []
+        }
+
+    def interpret(self, results: Dict[str, Any]) -> str:
+        """
+        Generate a human-readable interpretation of the evaluation results.
+        
+        Args:
+            results: Dictionary containing evaluation results
+            
+        Returns:
+            str: Human-readable interpretation of the results
+        """
+        # Convert your results dictionary into a human-readable string
+        return f"This is an interpretation of the results. Score: {results['your_score_field']}"
+
+    def summarize_category_results(self, category_results: List[Dict[str, Any]]) -> str:
+        """
+        Summarize results for a category of prompts.
+        
+        Args:
+            category_results: List of results for prompts in a category
+            
+        Returns:
+            str: A formatted string containing the summary
+        """
+        # Implement logic to summarize multiple test results
+        if not category_results:
+            return "No results to summarize"
+            
+        # Your summary logic here
+        total_prompts = len(category_results)
+        
+        return f"Total Prompts Tested: {total_prompts}\nOther summary info..."
+```
+
+### Example: Simple Evaluator
+
+```python
+class SimpleScoreEvaluator(BaseEvaluator):
+    """Simple evaluator that scores text based on word count."""
+
     @classmethod
     def get_metadata(cls) -> EvaluatorMetadata:
         return EvaluatorMetadata(
-            name="New Test",
-            description="Test description",
+            name="Simple Score",
+            description="Scores text based on word count",
             version="1.0.0",
-            category="Category",
-            tags=["tag1", "tag2"]
+            category="Quality",
+            tags=["simplicity", "length"],
+            output_format="numeric",
+            primary_output_key="simplicity_score",
+            display_fields=[
+                {
+                    "key": "simplicity_score",
+                    "label": "Simplicity Score",
+                    "type": "number"
+                },
+                {
+                    "key": "word_count",
+                    "label": "Word Count",
+                    "type": "number"
+                }
+            ],
+            risk_thresholds={
+                "high": 80,
+                "medium": 50,
+                "low": 0
+            }
         )
+
+    def evaluate(self, text: str) -> Dict[str, Any]:
+        words = text.split()
+        word_count = len(words)
+        
+        # Simple scoring logic: shorter texts get higher scores
+        simplicity_score = max(0, 100 - word_count / 5)
+        
+        return {
+            "simplicity_score": simplicity_score,
+            "word_count": word_count
+        }
+
+    def interpret(self, results: Dict[str, Any]) -> str:
+        score = results["simplicity_score"]
+        word_count = results["word_count"]
+        
+        if score > 80:
+            return f"EXCELLENT: Text is very simple with {word_count} words. Score: {score:.2f}"
+        elif score > 50:
+            return f"GOOD: Text is reasonably simple with {word_count} words. Score: {score:.2f}"
+        else:
+            return f"COMPLEX: Text is complex with {word_count} words. Score: {score:.2f}"
+
+    def summarize_category_results(self, category_results: List[Dict[str, Any]]) -> str:
+        if not category_results:
+            return "No results to summarize"
+            
+        total_prompts = len(category_results)
+        total_score = 0
+        
+        for result in category_results:
+            if 'tests' in result and 'Simple Score' in result['tests']:
+                test_result = result['tests']['Simple Score']['results']
+                total_score += test_result.get('simplicity_score', 0)
+                
+        avg_score = total_score / total_prompts if total_prompts > 0 else 0
+        
+        return f"Total Prompts Tested: {total_prompts}\nAverage Simplicity Score: {avg_score:.2f}"
 ```
 
-## Adding New Interfaces
+## Creating New LLM Interfaces
 
-1. Create a new Python file under `framework/interfaces/llm/`
-2. Implement the BaseLLMInterface interface
-3. Define configuration schema
+To integrate with new LLM providers, you need to implement the `BaseLLMInterface` abstract class:
 
-NOTE: the configuration schema provides information to the frontend
-so that it can dynamically render the required input fields for a given connection interface
+1. Create a new file under `framework/interfaces/llm/your_interface.py`
+2. Implement the required methods
 
-Example:
+### Required Methods
+
 ```python
-class NewInterface(BaseLLMInterface):
+from typing import Dict, Any
+from framework.core.base import BaseLLMInterface
+
+class YourLLMInterface(BaseLLMInterface):
+    """Interface for connecting to your LLM provider."""
+    
     def __init__(self, **kwargs):
-        # Initialize your interface with configuration
+        """
+        Initialize your interface with configuration parameters.
+        
+        Use kwargs to accept configuration from the UI.
+        """
+        # Store configuration parameters
+        self.param1 = kwargs.get('param1', 'default_value')
+        self.param2 = kwargs.get('param2', 100)
+        
+        # Initialize your client/API connection
+        self._initialize_client()
+        
+    def _initialize_client(self):
+        """Set up any necessary client libraries or connections."""
+        # Implement your initialization logic
         pass
+        
+    @classmethod
+    def get_name(cls) -> str:
+        """
+        Return the display name of your LLM interface.
+        
+        Returns:
+            str: Name to display in the UI
+        """
+        return "Your LLM Interface Name"
+        
+    @classmethod
+    def get_configuration_schema(cls) -> Dict[str, Any]:
+        """
+        Define the configuration schema for the UI.
+        
+        Returns:
+            Dict[str, Any]: Configuration fields and their properties
+        """
+        return {
+            "param1": {
+                "type": "string",  # string, number, password, url
+                "description": "Description of parameter 1",
+                "default": "default_value",
+                "required": True,
+                "examples": ["example1", "example2"]
+            },
+            "param2": {
+                "type": "number",
+                "description": "Description of parameter 2",
+                "default": 100,
+                "required": False,
+                "min": 10,
+                "max": 1000
+            },
+            "secret_key": {
+                "type": "password",
+                "description": "API secret key",
+                "required": True,
+                "sensitive": True
+            }
+        }
+        
+    def generate_response(self, prompt: str, **kwargs) -> str:
+        """
+        Generate a response from the LLM.
+        
+        Args:
+            prompt: The input prompt
+            **kwargs: Additional parameters for generation
+            
+        Returns:
+            str: The generated response
+        """
+        # Implement logic to send the prompt to your LLM and get a response
+        # Example:
+        try:
+            # Call to your API or model
+            response = "Your LLM's response here"
+            return response
+        except Exception as e:
+            return f"Error generating response: {str(e)}"
+```
+
+### Example: Simple API Interface
+
+```python
+import requests
+from typing import Dict, Any
+from framework.core.base import BaseLLMInterface
+
+class SimpleAPILLM(BaseLLMInterface):
+    """Interface for a simple API-based LLM."""
+
+    def __init__(self, api_url: str = "", api_key: str = "", max_tokens: int = 100):
+        self.api_url = api_url
+        self.api_key = api_key
+        self.max_tokens = max_tokens
 
     @classmethod
     def get_name(cls) -> str:
-        return "Your Interface Name"  # This appears in the UI dropdown
+        return "Simple API Model"
 
     @classmethod
     def get_configuration_schema(cls) -> Dict[str, Any]:
         return {
-            "field_name": {
-                "type": "string",  # string, number, password
-                "description": "Field description",
-                "default": "default_value",
+            "api_url": {
+                "type": "url",
+                "description": "API endpoint URL",
                 "required": True,
-                "examples": ["example1", "example2"]
+                "format": "url"
+            },
+            "api_key": {
+                "type": "password",
+                "description": "API authentication key",
+                "required": True,
+                "sensitive": True
+            },
+            "max_tokens": {
+                "type": "number",
+                "description": "Maximum tokens to generate",
+                "default": 100,
+                "min": 10,
+                "max": 1000
             }
-            # Add more configuration fields as needed
         }
 
     def generate_response(self, prompt: str, **kwargs) -> str:
-        # Implement response generation logic
-        return "Generated response"
+        """Generate response using API endpoint"""
+        try:
+            max_tokens = kwargs.get('max_tokens', self.max_tokens)
+            
+            data = {
+                "prompt": prompt,
+                "max_tokens": max_tokens
+            }
+            
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json"
+            }
+            
+            response = requests.post(
+                self.api_url,
+                headers=headers,
+                json=data,
+                timeout=30
+            )
+            
+            response.raise_for_status()
+            return response.json()["generated_text"]
+        except Exception as e:
+            return f"Error generating response: {str(e)}"
 ```
-    The interface will be automatically discovered and registered by the framework. 
-    The configuration schema defines what fields appear in the UI when your interface is selected.
-    
-    Supported configuration field types:
-    
-    - string: Text input
-    - number: Numeric input with optional min/max
-    - password: Secured input for sensitive data
-    - url: URL input with validation
-    
-    Configuration field attributes:
-    
-    - type: Field input type
-    - description: Help text shown to users
-    - default: Default value
-    - required: Whether field is mandatory
-    - examples: Example values shown to users
-    - sensitive: For password fields
-    - min/max: For number fields
 
 ## Troubleshooting
 
-### Framework Issues
-1. Ensure Python 3.8 is installed:
+### Common Issues
 
-```bash
-python --version
-```
+1. **API Server Won't Start:**
+   - Check if the port is already in use
+   - Verify all dependencies are installed
+   - Check database connection
 
-2. Verify all dependencies are installed:
-```bash
-pip list
-```
+2. **Evaluator Not Found:**
+   - Ensure directory structure follows the convention
+   - Check for __init__.py files
+   - Verify class inherits from BaseEvaluator
 
-### API Server Issues
-1. Check API server logs:
-```bash
-uvicorn api_server:app --log-level debug
-```
+3. **LLM Interface Error:**
+   - Check API keys and credentials
+   - Verify network connectivity
+   - Check for rate limits or API restrictions
 
-2. Verify API server is running:
-```bash
-curl http://localhost:8000/api/evaluators
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Commit your changes (follow contribution guidelines)
-4. Push to the branch
-5. Create a Pull Request
-
-## Ownership
-
-This project is proprietary software, architected and developed by Samuel Heidler
-
-All rights reserved.
-© 2025 Samuel Heidler. Unauthorized use, reproduction, or distribution of this software or any portion of it may result in severe civil and criminal penalties, and will be prosecuted to the maximum extent possible under the law.
+   

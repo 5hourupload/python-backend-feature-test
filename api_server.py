@@ -1,5 +1,6 @@
 # api_server.py
 import asyncio
+import os
 import time
 import traceback
 
@@ -13,6 +14,8 @@ import fitz  # PyMuPDF
 import re
 from datetime import datetime
 import logging
+
+from framework.rag_backend.models.claude_models import generate_compliance_output
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -28,6 +31,22 @@ from framework.utils.prompts import load_prompts, PromptCollection
 # Comment these out initially to create the collection
 encode_embeddings = generate_output = None
 from framework.rag_backend.models.llm_models import encode_embeddings, generate_output
+
+# Conditional preloading
+try:
+    from framework.rag_backend.models.llm_models import preload_model_in_background
+except ImportError:
+    preload_model_in_background = None
+
+# Preload the model when the server starts IF we're not using Claude
+USE_CLAUDE_MODEL = os.getenv("USE_CLAUDE_MODEL", "false").lower() == "true"
+
+if not USE_CLAUDE_MODEL and preload_model_in_background:
+    try:
+        preload_model_in_background()
+    except Exception as e:
+        logger.warning(f"Could not preload HuggingFace model: {e}")
+
 
 # Import Milvus components
 from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
@@ -164,7 +183,10 @@ async def chatbot(query: Query):
 
         # Generate output using retrieved text in a separate thread
         start_time = time.time()
-        output = await loop.run_in_executor(_thread_pool, generate_output, retrieved_text, query_text)
+        if USE_CLAUDE_MODEL:
+            output = await loop.run_in_executor(_thread_pool, generate_compliance_output, retrieved_text, query_text)
+        else:
+            output = await loop.run_in_executor(_thread_pool, generate_output, retrieved_text, query_text)
         logger.info(f"Text generation took {time.time() - start_time:.2f} seconds")
 
         # Log full output
@@ -396,14 +418,14 @@ def root_api():
     return {"message": "please use /docs for swagger ui or /redoc for redocs"}
 
 
-# Import the preload function
-from framework.rag_backend.models.llm_models import preload_model_in_background
-
-# Preload the model when the server starts
-try:
-    preload_model_in_background()
-except ImportError:
-    logger.warning("Could not import preload_model_in_background function - model will be loaded on first request")
+# # Import the preload function
+# from framework.rag_backend.models.llm_models import preload_model_in_background
+#
+# # Preload the model when the server starts
+# try:
+#     preload_model_in_background()
+# except ImportError:
+#     logger.warning("Could not import preload_model_in_background function - model will be loaded on first request")
 
 if __name__ == "__main__":
     import uvicorn
