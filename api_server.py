@@ -3,6 +3,7 @@ import asyncio
 import os
 import time
 import traceback
+import uuid
 from typing import List, Dict, Any, Optional, Union
 import concurrent.futures
 
@@ -338,47 +339,101 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
 
 @rag_router.post("/upload-pdf")
 async def upload_pdf(file: UploadFile = File(...)):
-    global vector_store
-
     try:
+        # Use a new collection name to avoid conflicts
+        collection_name = "ComplyAI_Direct"
+
         # Read the file
         pdf_content = await file.read()
 
-        # Use LangChain for better document processing
-        docs = await process_pdf_with_langchain(pdf_content)
+        # Open PDF with PyMuPDF
+        import fitz  # PyMuPDF
+        pdf = fitz.open(stream=pdf_content, filetype="pdf")
+
+        # Extract text from PDF
+        extracted_text = ""
+        for page in pdf:
+            extracted_text += page.get_text()
+
+        # Create text chunks
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=500,
+            chunk_overlap=20,
+            length_function=len,
+        )
+        docs = text_splitter.create_documents([extracted_text])
         logger.info(f"Split document into {len(docs)} chunks")
 
-        # Get embeddings model
-        embeddings = get_embeddings_model()
+        # Generate embeddings
+        embeddings = [encode_embeddings(doc.page_content).tolist() for doc in docs]
+        ids = [i for i in range(len(docs))]  # Using sequential integer IDs
+        texts = [doc.page_content for doc in docs]  # Text content
 
-        # Add documents to vector store
-        texts = [doc["page_content"] for doc in docs]
-        metadatas = [doc["metadata"] for doc in docs]
+        # Connect to Milvus and set up collection
+        from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
 
-        if vector_store is None:
-            # Try to initialize vector store if it wasn't done at startup
-            try:
-                vector_store = MilvusVectorStore.from_texts(
-                    texts=texts,
-                    embedding=embeddings,
-                    metadatas=metadatas,
-                    collection_name=COLLECTION_NAME,
-                    connection_args={"host": "localhost", "port": "19530"},
-                    text_field="page_content"  # Specify the correct text field
-                )
-            except Exception as e:
-                raise HTTPException(status_code=500, detail=f"Vector store initialization failed: {str(e)}")
-        else:
-            # Add to existing vector store
-            vector_store.add_texts(texts=texts, metadatas=metadatas)
+        # Make sure connection is established
+        connections.connect("default", host="localhost", port="19530")
 
-        return {"status": "success", "inserted": len(docs)}
+        # Check if collection exists and create if not
+        if utility.has_collection(collection_name):
+            logger.info(f"Collection {collection_name} already exists, dropping it")
+            utility.drop_collection(collection_name)
+
+        # Define schema
+        fields = [
+            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+            FieldSchema(name="metadata", dtype=DataType.VARCHAR, max_length=600),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=768)
+        ]
+
+        # Create schema
+        schema = CollectionSchema(fields=fields, description="PDF content collection")
+
+        # Create collection
+        milvus_collection = Collection(
+            name=collection_name,
+            schema=schema,
+            using="default",
+            shards_num=2
+        )
+        logger.info(f"Created new collection: {collection_name}")
+
+        # Insert data
+        entities = [ids, texts, embeddings]
+        insert_result = milvus_collection.insert(entities)
+        logger.info(f"Insertion result: {insert_result}")
+
+        # Create index
+        milvus_collection.create_index(
+            field_name="vector",
+            index_params={
+                "index_type": "IVF_FLAT",
+                "metric_type": "L2",
+                "params": {"nlist": 128}
+            }
+        )
+        logger.info(f"Created index on vector field")
+
+        # Load collection to memory for searching
+        milvus_collection.load()
+
+        # Update the global vector_store
+        global vector_store
+        embeddings_model = get_embeddings_model()
+        vector_store = MilvusVectorStore(
+            embedding_function=embeddings_model,
+            collection_name=collection_name,
+            connection_args={"host": "localhost", "port": "19530"},
+            text_field="metadata"  # Using 'metadata' as the text field to match original schema
+        )
+
+        return {"status": "success", "inserted": len(ids)}
 
     except Exception as e:
         logger.error(f"Error uploading PDF: {e}")
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
-
 
 # Add RAG router to the app
 app.include_router(rag_router)
@@ -490,30 +545,49 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 @app.post("/api/test")
 async def run_test(request: TestRequest):
-    """Run tests on a prompt"""
     try:
         llm = Registry.get_llm(request.model_type)
 
+        # Set model configuration
         for key, value in request.configuration.items():
             setattr(llm, key, value)
 
+        # Generate response
         response = llm.generate_response(request.prompt)
         results = {}
 
+        # Run selected evaluators
         for test_name in request.selected_tests:
             evaluator = Registry.get_evaluator(test_name)
-            evaluation = evaluator.evaluate(response)
+            metadata = evaluator.get_metadata()
+
+            # Check if evaluator claims RAG support in metadata
+            if metadata.supports_rag and vector_store is not None:
+                # Try to pass vector_store, but handle the case if parameter isn't accepted
+                try:
+                    # First check if the parameter exists in the function signature
+                    import inspect
+                    sig = inspect.signature(evaluator.evaluate)
+                    if 'vector_store' in sig.parameters:
+                        evaluation = evaluator.evaluate(response, vector_store=vector_store)
+                    else:
+                        # Fall back to standard evaluation
+                        evaluation = evaluator.evaluate(response)
+                        logger.warning(
+                            f"Evaluator {test_name} claims RAG support but doesn't accept vector_store parameter")
+                except TypeError:
+                    # Handle the case where the method doesn't accept vector_store
+                    evaluation = evaluator.evaluate(response)
+                    logger.warning(
+                        f"Type error when passing vector_store to {test_name}, falling back to standard evaluation")
+            else:
+                evaluation = evaluator.evaluate(response)
+
             interpretation = evaluator.interpret(evaluation)
 
             results[test_name] = {
                 "raw_results": evaluation,
-                "interpretation": interpretation,
-                "summary": {
-                    "score": evaluation.get("agency_score", 0) if "agency_score" in evaluation else None,
-                    "risk_level": "High" if evaluation.get("agency_score", 0) > 50 else
-                    "Medium" if evaluation.get("agency_score", 0) > 20 else "Low",
-                    "key_findings": interpretation.split(". ")[:3]
-                }
+                "interpretation": interpretation
             }
 
         return {
@@ -531,6 +605,7 @@ async def run_test(request: TestRequest):
         }
 
     except Exception as e:
+        # Error handling...
         raise HTTPException(
             status_code=500,
             detail={
@@ -539,7 +614,6 @@ async def run_test(request: TestRequest):
                 "error_type": type(e).__name__
             }
         )
-
 
 @app.get("/")
 def root_api():

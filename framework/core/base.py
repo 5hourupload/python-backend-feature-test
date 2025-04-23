@@ -9,15 +9,18 @@ class EvaluatorMetadata:
     description: str
     version: str
     category: str
-    tags: list[str]  # Direct built-in list type instead of List[str]
+    tags: list[str]
 
-    # New fields with defaults for backward compatibility
+    # Existing fields with defaults
     output_format: str = "default"
     primary_output_key: str = "score"
     display_fields: list[dict[str, Any]] = field(default_factory=list)
     risk_thresholds: dict[str, Any] = field(
         default_factory=lambda: {"high": 50, "medium": 20, "low": 0}
     )
+
+    # New field for RAG support
+    supports_rag: bool = False  # Default to False for backward compatibility
 
 
 class BaseEvaluator(ABC):
