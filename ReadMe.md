@@ -5,8 +5,8 @@ The framework features a modular architecture for easy extension with new evalua
 
 ## Prerequisites
 
-- Python 3.8
-- pip (Python package installer)
+- Python 3.12
+- pip (Python package installer) or conda
 - Docker (to run the milvus vector database containers)
 - Git (for cloning the repository)
 
@@ -27,6 +27,19 @@ python -m venv venv
 venv\Scripts\activate
 # On macOS/Linux:
 source venv/bin/activate
+```
+
+or create a conda environment on Python 3.12
+```commandline
+conda create -n ai-compliance python=3.12
+```
+
+```commandline
+# To activate this environment, use
+#     conda activate ai-compliance
+# To deactivate an active environment, use
+#     conda deactivate 
+
 ```
 
 3. Install framework dependencies:
@@ -68,9 +81,9 @@ Start the FastAPI server:
 ```bash
 python api_server.py
 ```
-or...
+or if that doesn't work...
 ```bash
-uvicorn api_server:app --workers 2 --host 0.0.0.0 --port 8000  
+uvicorn api_server:app --host 0.0.0.0 --port 8000 --workers 1
 ```
  
 

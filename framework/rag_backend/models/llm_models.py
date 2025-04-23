@@ -5,7 +5,7 @@ import traceback
 import logging
 import torch
 import transformers
-
+import google.generativeai as genai
 from sentence_transformers import SentenceTransformer
 from transformers import (
     pipeline,
@@ -13,7 +13,9 @@ from transformers import (
     AutoModelForCausalLM,
     GenerationConfig
 )
+import os
 
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 # Configure logging
 logging.basicConfig(
     level=logging.DEBUG,
@@ -31,11 +33,13 @@ _model_cache = {}
 
 def get_device():
     """Determine the best available device."""
+
     if torch.cuda.is_available():
-        return "cuda"
+
+        return torch.device('cuda')
     elif torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+        return torch.device('mps')
+    return torch.device('cpu')
 
 
 # Add to llm_models.py
@@ -45,7 +49,7 @@ _model_loading_lock = threading.Lock()
 _model_loading_in_progress = False
 
 
-def load_model(model_id="google/gemma-2b-it"):
+def load_model(model_id="google/gemma-3-1b-it"):
     """
     Load and cache the model to improve performance and reduce redundant loading.
     Uses a lock to prevent concurrent loading of the same model.
@@ -100,21 +104,22 @@ def load_model(model_id="google/gemma-2b-it"):
             )
 
             # Load model
-            model = AutoModelForCausalLM.from_pretrained(
-                model_id,
-                device_map=device,
-                torch_dtype=dtype,
-                trust_remote_code=True
+            model = pipeline(
+                "text-generation",
+                model=model_id,
+                model_kwargs={"torch_dtype": torch.bfloat16},
+                return_full_text=False,
+                device_map="cuda",
             )
 
-            # Create generation config
-            generation_config = GenerationConfig.from_pretrained(
-                model_id,
-                trust_remote_code=True
-            )
+            # # Create generation config
+            # generation_config = GenerationConfig.from_pretrained(
+            #     model_id,
+            #     trust_remote_code=True
+            # )
 
             # Cache the model
-            _model_cache[model_id] = (tokenizer, model, generation_config)
+            _model_cache[model_id] = (tokenizer, model)
 
             logger.info(f"Successfully loaded model: {model_id}")
             return _model_cache[model_id]
@@ -127,7 +132,7 @@ def load_model(model_id="google/gemma-2b-it"):
 
 
 # Add this function to llm_models.py
-def preload_model_in_background(model_id="google/gemma-2b-it"):
+def preload_model_in_background(model_id="google/gemma-3-1b-it"):
     """Preload the model in a background thread."""
 
     def _preload():
@@ -143,7 +148,7 @@ def preload_model_in_background(model_id="google/gemma-2b-it"):
 
 def query_local_huggingface_model(
         prompt,
-        model_id="google/gemma-2b-it",
+        model_id="google/gemma-3-1b-it",
         max_new_tokens=1000  # Change parameter from max_length to max_new_tokens
 ):
     """
@@ -159,7 +164,7 @@ def query_local_huggingface_model(
     """
     try:
         # Load the model, tokenizer, and generation config
-        tokenizer, model, generation_config = load_model(model_id)
+        tokenizer, model = load_model(model_id)
 
         # Prepare inputs
         inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
@@ -169,15 +174,14 @@ def query_local_huggingface_model(
         logger.info(f"Input length: {input_length} tokens")
 
         # Generate text - use max_new_tokens instead of max_length
-        outputs = model.generate(
-            **inputs,
-            generation_config=generation_config,
-            max_new_tokens=max_new_tokens,  # Use max_new_tokens instead of max_length
+        outputs = model(
+            prompt,
+            max_length=max_new_tokens,
             num_return_sequences=1
         )
 
         # Decode the generated text
-        generated_text = tokenizer.decode(outputs[0], skip_special_tokens=True)
+        generated_text = outputs[0]['generated_text']
 
         logger.info("Text generation successful")
         return generated_text
@@ -190,7 +194,7 @@ def query_local_huggingface_model(
 
 # Initialize embedding model
 try:
-    embedding_model = SentenceTransformer('all-mpnet-base-v2')
+    embedding_model = SentenceTransformer('all-mpnet-base-v2', trust_remote_code=True)
     logger.info("Sentence transformer model loaded successfully")
 except Exception as e:
     logger.error(f"Failed to load sentence transformer model: {e}")
@@ -258,12 +262,13 @@ def generate_output(retrieved_text_chunks, text):
     """
 
     try:
+        logger.info(f"the prompt generated: {prompt}")
         # Use max_new_tokens instead of max_length
         raw_output = query_local_huggingface_model(
             prompt,
-            max_new_tokens=300  # Keep this shorter for better control
+            max_new_tokens=3000  # Keep this shorter for better control
         )
-
+        # raw_output = query_gemini_flash(prompt)
         logger.info(f"Raw model output: {raw_output}")
 
         # Extract JSON using a more robust approach
@@ -335,3 +340,45 @@ def generate_output(retrieved_text_chunks, text):
         }
         logger.info(f"Generated error JSON response: {error_response}")
         return json.dumps(error_response, indent=2)
+
+
+def query_gemini_flash(prompt, max_tokens=1024):
+    """
+    Generate text using the Gemini 1.5 Flash model via Google's Generative AI SDK.
+
+    Args:
+        prompt (str): The input prompt for the model.
+        max_tokens (int): Maximum number of tokens in the output.
+
+    Returns:
+        str: Generated response from Gemini Flash or error message.
+    """
+    try:
+        # Load API key from environment
+        api_key = os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise EnvironmentError("GOOGLE_API_KEY is not set")
+
+        # Configure Gemini SDK
+        genai.configure(api_key=api_key)
+
+        # Initialize Gemini 1.5 Flash
+        model = genai.GenerativeModel(model_name="models/gemini-1.5-flash-latest")
+
+        # Generate text
+        response = model.generate_content(
+            prompt,
+            generation_config={
+                "max_output_tokens": max_tokens,
+                "temperature": 0.7,
+                "top_p": 0.95,
+                "top_k": 40,
+            }
+        )
+
+        return response.text.strip()
+
+    except Exception as e:
+        logger.error(f"Gemini Flash Error: {e}")
+        logger.error(traceback.format_exc())
+        return "Gemini Flash Error: " + str(e)

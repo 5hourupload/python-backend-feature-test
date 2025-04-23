@@ -1,17 +1,24 @@
 # framework/core/registry.py
-from typing import Dict, Type, List
 import importlib
-import pkgutil
 import inspect
+import logging
+import pkgutil
+import traceback
 from pathlib import Path
+from types import ModuleType
+from typing import Any, Type
+
 from framework.core.base import BaseEvaluator, BaseLLMInterface
+
+# Set up logging instead of using print statements
+logger = logging.getLogger(__name__)
 
 
 class Registry:
     """Central registry for evaluators and LLM interfaces"""
 
-    _evaluators: Dict[str, Type[BaseEvaluator]] = {}
-    _llm_interfaces: Dict[str, Type[BaseLLMInterface]] = {}
+    _evaluators: dict[str, Type[BaseEvaluator]] = {}
+    _llm_interfaces: dict[str, Type[BaseLLMInterface]] = {}
 
     @classmethod
     def discover_evaluators(cls) -> None:
@@ -27,7 +34,9 @@ class Registry:
             # Import the evaluator module
             module_name = f"framework.evaluators.{module_info.name}.evaluator"
             try:
-                module = importlib.import_module(module_name)
+                module = cls._safe_import_module(module_name)
+                if not module:
+                    continue
 
                 # Find all classes in the module that inherit from BaseEvaluator
                 for name, obj in inspect.getmembers(module):
@@ -39,10 +48,10 @@ class Registry:
                             evaluator_instance = obj()
                             # If initialization succeeds, register the evaluator
                             cls.register_evaluator(obj)
-                            print(f"Successfully registered evaluator: {obj.get_metadata().name}")
+                            logger.info(f"Successfully registered evaluator: {obj.get_metadata().name}")
                         except Exception as init_error:
                             error_msg = f"Failed to initialize evaluator {name}: {str(init_error)}"
-                            print(f"Warning: {error_msg}")
+                            logger.warning(error_msg)
                             failed_evaluators.append({
                                 "name": name,
                                 "error": str(init_error)
@@ -50,16 +59,34 @@ class Registry:
 
             except Exception as e:
                 error_msg = f"Failed to load evaluator module {module_info.name}: {str(e)}"
-                print(f"Warning: {error_msg}")
+                logger.warning(error_msg)
                 failed_evaluators.append({
                     "name": module_info.name,
                     "error": str(e)
                 })
 
         if failed_evaluators:
-            print("\nFailed evaluators summary:")
+            logger.warning("Failed evaluators summary:")
             for failure in failed_evaluators:
-                print(f"- {failure['name']}: {failure['error']}")
+                logger.warning(f"- {failure['name']}: {failure['error']}")
+
+    @classmethod
+    def _safe_import_module(cls, module_name: str) -> ModuleType | None:
+        """Safely import a module with better error handling"""
+        try:
+            return importlib.import_module(module_name)
+        except ModuleNotFoundError as e:
+            logger.error(f"Module {module_name} not found: {e}")
+            return None
+        except ImportError as e:
+            logger.error(f"Error importing {module_name}: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error importing {module_name}: {e}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(traceback.format_exc())
+            return None
+
     @classmethod
     def register_evaluator(cls, evaluator_class: Type[BaseEvaluator]) -> None:
         """Register an evaluator class"""
@@ -75,23 +102,35 @@ class Registry:
     def get_evaluator(cls, name: str) -> BaseEvaluator:
         """Get an instance of a registered evaluator"""
         if name not in cls._evaluators:
-            raise ValueError(f"Unknown evaluator: {name}")
-        return cls._evaluators[name]()
+            available_evaluators = ", ".join(cls._evaluators.keys()) or "none"
+            raise ValueError(f"Unknown evaluator: '{name}'. Available evaluators: {available_evaluators}")
+
+        try:
+            return cls._evaluators[name]()
+        except Exception as e:
+            # Improved error message with the original exception chained
+            raise RuntimeError(f"Failed to instantiate evaluator '{name}'") from e
 
     @classmethod
     def get_llm(cls, name: str) -> BaseLLMInterface:
         """Get an instance of a registered LLM interface"""
         if name not in cls._llm_interfaces:
-            raise ValueError(f"Unknown LLM interface: {name}")
-        return cls._llm_interfaces[name]()
+            available_interfaces = ", ".join(cls._llm_interfaces.keys()) or "none"
+            raise ValueError(f"Unknown LLM interface: '{name}'. Available interfaces: {available_interfaces}")
+
+        try:
+            return cls._llm_interfaces[name]()
+        except Exception as e:
+            # Improved error message with the original exception chained
+            raise RuntimeError(f"Failed to instantiate LLM interface '{name}'") from e
 
     @classmethod
-    def list_evaluators(cls) -> List[str]:
+    def list_evaluators(cls) -> list[str]:
         """Get list of registered evaluators"""
         return list(cls._evaluators.keys())
 
     @classmethod
-    def list_llms(cls) -> List[str]:
+    def list_llms(cls) -> list[str]:
         """Get list of registered LLM interfaces"""
         return list(cls._llm_interfaces.keys())
 
@@ -106,7 +145,9 @@ class Registry:
 
             module_name = f"framework.interfaces.llm.{module_info.name}"
             try:
-                module = importlib.import_module(module_name)
+                module = cls._safe_import_module(module_name)
+                if not module:
+                    continue
 
                 # Find all classes that inherit from BaseLLMInterface
                 for name, obj in inspect.getmembers(module):
@@ -114,7 +155,9 @@ class Registry:
                             issubclass(obj, BaseLLMInterface) and
                             obj != BaseLLMInterface):
                         cls.register_llm(obj)
-                        print(f"Registered LLM interface: {obj.get_name()}")
+                        logger.info(f"Registered LLM interface: {obj.get_name()}")
 
             except Exception as e:
-                print(f"Warning: Failed to load LLM interface {module_info.name}: {e}")
+                logger.warning(f"Failed to load LLM interface {module_info.name}: {e}")
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(traceback.format_exc())

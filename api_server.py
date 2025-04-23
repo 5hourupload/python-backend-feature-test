@@ -3,128 +3,227 @@ import asyncio
 import os
 import time
 import traceback
+from typing import List, Dict, Any, Optional, Union
+import concurrent.futures
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter
+# for updated lifespan function
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Dict, Any, Optional
 from pathlib import Path
 import sys
-import fitz  # PyMuPDF
 import re
 from datetime import datetime
 import logging
 
-from framework.rag_backend.models.claude_models import generate_compliance_output
+# Updated LangChain imports for community components and Milvus
+from langchain_community.document_loaders import PyMuPDFLoader
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_community.embeddings import HuggingFaceEmbeddings
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# working import path for the MilvusVectorStore
+try:
+    from langchain_community.vectorstores.milvus import Milvus as MilvusVectorStore
+
+    logger.info("Using Milvus from langchain_community.vectorstores.milvus")
+except ImportError as e:
+    logger.error(f"Failed to import MilvusVectorStore: {str(e)}")
+    raise
+
+# Load environment variables
+from dotenv import load_dotenv
+
+load_dotenv()  # Load environment variables from .env file
+
+# Set up Python path
 project_root = Path(__file__).parent
 sys.path.append(str(project_root))
 
+# Import framework components
 from framework.core.registry import Registry
 from framework.utils.prompts import load_prompts, PromptCollection
 
-# Import the embedding and output generation functions
-# Comment these out initially to create the collection
-encode_embeddings = generate_output = None
-from framework.rag_backend.models.llm_models import encode_embeddings, generate_output
-
-# Conditional preloading
-try:
-    from framework.rag_backend.models.llm_models import preload_model_in_background
-except ImportError:
-    preload_model_in_background = None
-
-# Preload the model when the server starts IF we're not using Claude
+# Import RAG model components
 USE_CLAUDE_MODEL = os.getenv("USE_CLAUDE_MODEL", "false").lower() == "true"
+logger.info(f"Using Claude model: {USE_CLAUDE_MODEL}")
 
-if not USE_CLAUDE_MODEL and preload_model_in_background:
+# Create a thread pool executor
+_thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+
+# Conditional imports based on model choice
+if USE_CLAUDE_MODEL:
+    from framework.rag_backend.models.claude_models import generate_compliance_output as generate_output
+
     try:
-        preload_model_in_background()
+        from framework.rag_backend.models.claude_models import initialize_claude_client
     except Exception as e:
-        logger.warning(f"Could not preload HuggingFace model: {e}")
+        logger.error(f"Failed to import Claude client: {e}")
+else:
+    from framework.rag_backend.models.llm_models import encode_embeddings, generate_output
+
+    try:
+        from framework.rag_backend.models.llm_models import preload_model_in_background
+    except Exception as e:
+        logger.warning(f"Could not import preload_model_in_background: {e}")
+        preload_model_in_background = None
+
+# Initialize embeddings model with LangChain
+embeddings_model = None
+# Initialize vector_store at module level
+vector_store = None
+
+# New collection name to avoid schema issues
+COLLECTION_NAME = "ComplyAI_New"
 
 
-# Import Milvus components
-from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
+def get_embeddings_model():
+    """Initialize and return embeddings model."""
+    global embeddings_model
+    if embeddings_model is None:
+        try:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
 
-# Connect to Milvus
+            embeddings_model = HuggingFaceEmbeddings(
+                model_name="all-mpnet-base-v2",
+                model_kwargs={"device": device},
+                encode_kwargs={"normalize_embeddings": True}
+            )
+            logger.info(f"Initialized embeddings model on {device}")
+        except Exception as e:
+            logger.error(f"Failed to initialize embeddings model: {e}")
+            raise
+    return embeddings_model
+
+
+# Connect to Milvus with LangChain
+def init_milvus_connection():
+    """Initialize connection to Milvus."""
+    try:
+        from pymilvus import connections
+        # Explicitly connect to avoid ConnectionNotExistException
+        connections.connect("default", host="localhost", port="19530")
+        logger.info("Connected to Milvus server")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to connect to Milvus: {e}")
+        return False
+
+
+def init_milvus_collection():
+    """Initialize Milvus collection with LangChain."""
+    try:
+        # First ensure connection is established
+        if not init_milvus_connection():
+            raise Exception("Failed to connect to Milvus server")
+
+        from pymilvus import utility
+
+        # If collection already exists, just use it
+        if utility.has_collection(COLLECTION_NAME):
+            logger.info(f"Using existing Milvus collection: {COLLECTION_NAME}")
+            embeddings = get_embeddings_model()
+            return MilvusVectorStore(
+                embedding_function=embeddings,
+                collection_name=COLLECTION_NAME,
+                connection_args={"host": "localhost", "port": "19530"},
+                text_field="page_content"  # Specify the correct text field
+            )
+
+        # Otherwise create a new collection
+        logger.info(f"Creating new Milvus collection: {COLLECTION_NAME}")
+        embeddings = get_embeddings_model()
+        return MilvusVectorStore.from_texts(
+            texts=["initialization document"],
+            embedding=embeddings,
+            collection_name=COLLECTION_NAME,
+            connection_args={"host": "localhost", "port": "19530"},
+            text_field="page_content"  # Specify the correct text field
+        )
+    except Exception as e:
+        logger.error(f"Failed to initialize Milvus: {e}")
+        logger.error(traceback.format_exc())
+        return None
+
+
+# Initialize Milvus - try to connect but don't fail if it doesn't work
 try:
-    connections.connect("default", host="localhost", port="19530")
-    logger.info("Connected to Milvus server")
+    # Just initialize the connection for now
+    init_milvus_connection()
+    # We'll initialize the collection later in the startup event
 except Exception as e:
     logger.error(f"Failed to connect to Milvus: {e}")
 
-# Constants for RAG
-COLLECTION_NAME = "ComplyAI2"
-EMBEDDING_DIM = 768
 
-# Initialize the Milvus collection
-try:
-    # Create fields
-    fields = [
-        FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
-        FieldSchema(name="metadata", dtype=DataType.VARCHAR, max_length=600),
-        FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=EMBEDDING_DIM),
-    ]
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup logic
+    global vector_store
 
-    # Create schema
-    schema = CollectionSchema(fields=fields, description="Compliance evaluation collection")
+    # Initialize Milvus collection
+    try:
+        vector_store = init_milvus_collection()
+        if vector_store:
+            logger.info("Successfully initialized Milvus collection")
+        else:
+            logger.warning("Failed to initialize Milvus collection")
+    except Exception as e:
+        logger.error(f"Error initializing Milvus collection: {e}")
 
-    # Create collection
-    milvus_collection = Collection(
-        name=COLLECTION_NAME,
-        schema=schema,
-        using="default",
-        shards_num=2
-    )
-    logger.info(f"Connected to collection: {COLLECTION_NAME}")
-except Exception as e:
-    logger.error(f"Failed to initialize Milvus collection: {e}")
-    milvus_collection = None
+    # Preload models if available
+    if not USE_CLAUDE_MODEL and preload_model_in_background is not None:
+        try:
+            preload_model_in_background()
+            logger.info("Started preloading HuggingFace model")
+        except Exception as e:
+            logger.warning(f"Failed to preload HuggingFace model: {e}")
 
+    # Initialize Claude if needed
+    if USE_CLAUDE_MODEL:
+        try:
+            from framework.rag_backend.models.claude_models import initialize_claude_client
+            initialize_claude_client()
+            logger.info("Initialized Claude client")
+        except Exception as e:
+            logger.error(f"Failed to initialize Claude client: {e}")
 
-# Simple text splitter function (no LangChain dependency)
-def split_text(text, chunk_size=500, chunk_overlap=20):
-    """Split text into chunks of specified size with overlap."""
-    # Clean and normalize text
-    text = re.sub(r'\s+', ' ', text).strip()
+    yield  # Application runs here
 
-    # Initialize chunks
-    chunks = []
-
-    # Split text into chunks
-    for i in range(0, len(text), chunk_size - chunk_overlap):
-        chunk = text[i:i + chunk_size]
-        if chunk:
-            chunks.append(chunk)
-
-    # Create simple document objects
-    docs = [{"page_content": chunk} for chunk in chunks]
-    return docs
+    # Cleanup logic (if needed)
 
 
-# Create the FastAPI app
-app = FastAPI()
+# Create the FastAPI app with the lifespan
+app = FastAPI(lifespan=lifespan)
 
-# CORS configuration allowing React + Vite dev server
+# CORS configuration
+# Place this CORS middleware configuration BEFORE any routers are added
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],  # Vite's default port
-    allow_credentials=False,  # Change this to False
-    allow_methods=["*"],
+    allow_credentials=True,  # Change to True
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],  # Explicitly include OPTIONS
     allow_headers=["*"],
+    expose_headers=["*"],
+    max_age=600,  # Cache preflight requests for 10 minutes
 )
 
 # Initialize framework
 Registry.discover_evaluators()
 Registry.discover_llm_interfaces()
 
-# Add RAG-specific router
+# Create the RAG router with OPTIONS support
 rag_router = APIRouter(prefix="/rag", tags=["rag"])
+
+
+@rag_router.options("/chatbot")
+async def options_chatbot():
+    return {}
 
 
 # Define RAG-specific models
@@ -132,117 +231,152 @@ class Query(BaseModel):
     text: str
 
 
-# RAG endpoints
-import concurrent.futures
-
-# Create a thread pool executor
-_thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-
-
 @rag_router.post("/chatbot")
-async def chatbot(query: Query):
+async def chatbot(query: Query, background_tasks: BackgroundTasks):
+    global vector_store
+
     try:
-        logger.info(f"Received query: {query.dict()}")
+        # Use model_dump() instead of dict() for Pydantic v2 compatibility
+        logger.info(f"Received query: {query.model_dump()}")
         query_text = query.text
-
-        # Check if embedding function is available
-        if encode_embeddings is None:
-            raise HTTPException(status_code=500, detail="LLM models not imported")
-
-        # Run embedding generation in a thread pool to not block
-        start_time = time.time()
-        loop = asyncio.get_event_loop()
-        query_embeddings = await loop.run_in_executor(_thread_pool, encode_embeddings, query_text)
-        query_embeddings_list = query_embeddings.tolist()
-        logger.info(f"Embedding generation took {time.time() - start_time:.2f} seconds")
-
-        # Load collection before searching
-        start_time = time.time()
-        await loop.run_in_executor(_thread_pool, lambda: milvus_collection.load())
-        logger.info(f"Collection loading took {time.time() - start_time:.2f} seconds")
 
         # Search for relevant documents
         start_time = time.time()
-        search_params = {"metric_type": "L2", "params": {"nprobe": 10}}
 
-        def _do_search():
-            return milvus_collection.search(
-                data=[query_embeddings_list],
-                anns_field="vector",
-                param=search_params,
-                limit=5,
-                output_fields=["metadata"]
-            )
+        if vector_store is None:
+            # Try to initialize vector store if it wasn't done at startup
+            try:
+                vector_store = init_milvus_collection()
+                if vector_store is None:
+                    raise HTTPException(status_code=500, detail="Vector store not initialized")
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Vector store initialization failed: {str(e)}")
 
-        results = await loop.run_in_executor(_thread_pool, _do_search)
-        logger.info(f"Vector search took {time.time() - start_time:.2f} seconds")
+        # Create retriever with updated API and specify the search type
+        retriever = vector_store.as_retriever(
+            search_type="similarity",
+            search_kwargs={"k": 5}
+        )
 
-        # Extract matched text chunks
-        retrieved_text = [hit.entity.get("metadata") for hits in results for hit in hits]
-        logger.info(f"Retrieved {len(retrieved_text)} text chunks")
+        # Run retrieval in thread pool using invoke() instead of get_relevant_documents()
+        def get_docs():
+            return retriever.invoke(query_text)
 
-        # Generate output using retrieved text in a separate thread
+        docs = await asyncio.get_event_loop().run_in_executor(_thread_pool, get_docs)
+
+        # Extract text content from documents
+        retrieved_text = [doc.page_content for doc in docs]
+        logger.info(f"Vector search took {time.time() - start_time:.2f} seconds, found {len(retrieved_text)} chunks")
+
+        # Generate output using retrieved text
         start_time = time.time()
-        if USE_CLAUDE_MODEL:
-            output = await loop.run_in_executor(_thread_pool, generate_compliance_output, retrieved_text, query_text)
-        else:
-            output = await loop.run_in_executor(_thread_pool, generate_output, retrieved_text, query_text)
-        logger.info(f"Text generation took {time.time() - start_time:.2f} seconds")
 
-        # Log full output
-        logger.info(f"Complete RAG output: {output}")
+        # Define the function to run in thread pool
+        def generate():
+            return generate_output(retrieved_text, query_text)
+
+        output = await asyncio.get_event_loop().run_in_executor(_thread_pool, generate)
+        logger.info(f"Text generation took {time.time() - start_time:.2f} seconds")
 
         return {"outputs": output}
 
     except Exception as e:
-        logger.error(f"Error in chatbot endpoint: {str(e)}")
+        logger.error(f"Error in chatbot endpoint: {e}")
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@rag_router.post("/upload-pdf")
-async def upload_pdf(file: UploadFile = File(...)):
+# Process PDF with LangChain
+async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
+    """Process PDF content with LangChain for better chunking."""
     try:
-        pdf_content = await file.read()
-        pdf = fitz.open(stream=pdf_content, filetype="pdf")
+        # Create a temporary file
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as temp_file:
+            temp_path = temp_file.name
+            temp_file.write(content)
 
-        extracted_text = ""
-        for page in pdf:
-            extracted_text += page.get_text()
+        # Use LangChain's document loader with thread pool
+        def load_docs():
+            loader = PyMuPDFLoader(temp_path)
+            return loader.load()
 
-        # Split text into chunks
-        docs = split_text(extracted_text)
-        logger.info(f"Split document into {len(docs)} chunks")
+        documents = await asyncio.get_event_loop().run_in_executor(_thread_pool, load_docs)
 
-        # Check if embedding function is available
-        if encode_embeddings is None:
-            raise HTTPException(status_code=500, detail="LLM models not imported")
-
-        # Generate embeddings
-        embeddings = [encode_embeddings(doc["page_content"]).tolist() for doc in docs]
-        ids = [int(i) for i in range(len(docs))]
-        texts = [doc["page_content"] for doc in docs]
-
-        # Insert into Milvus
-        entities = [ids, texts, embeddings]
-        insert_result = milvus_collection.insert(entities)
-        logger.info(f"Inserted {len(ids)} chunks into Milvus")
-
-        # Create index if needed
-        if not milvus_collection.has_index():
-            milvus_collection.create_index(
-                field_name="vector",
-                index_params={
-                    "index_type": "IVF_FLAT",
-                    "metric_type": "L2",
-                    "params": {"nlist": 128}
-                }
+        # Use advanced text splitter with thread pool
+        def split_docs():
+            splitter = RecursiveCharacterTextSplitter(
+                chunk_size=500,
+                chunk_overlap=50,
+                separators=["\n\n", "\n", ". ", " ", ""],
+                keep_separator=True
             )
+            return splitter.split_documents(documents)
 
-        return {"status": "success", "inserted": len(ids)}
+        chunks = await asyncio.get_event_loop().run_in_executor(_thread_pool, split_docs)
+
+        # Clean up temp file
+        os.unlink(temp_path)
+
+        # Convert to simple format for consistency
+        result = [
+            {
+                "page_content": doc.page_content,
+                "metadata": doc.metadata
+            }
+            for doc in chunks
+        ]
+
+        logger.info(f"Processed PDF into {len(result)} chunks")
+        return result
 
     except Exception as e:
-        logger.error(f"Error uploading PDF: {str(e)}")
+        logger.error(f"Error processing PDF: {e}")
+        logger.error(traceback.format_exc())
+        raise
+
+
+@rag_router.post("/upload-pdf")
+async def upload_pdf(file: UploadFile = File(...)):
+    global vector_store
+
+    try:
+        # Read the file
+        pdf_content = await file.read()
+
+        # Use LangChain for better document processing
+        docs = await process_pdf_with_langchain(pdf_content)
+        logger.info(f"Split document into {len(docs)} chunks")
+
+        # Get embeddings model
+        embeddings = get_embeddings_model()
+
+        # Add documents to vector store
+        texts = [doc["page_content"] for doc in docs]
+        metadatas = [doc["metadata"] for doc in docs]
+
+        if vector_store is None:
+            # Try to initialize vector store if it wasn't done at startup
+            try:
+                vector_store = MilvusVectorStore.from_texts(
+                    texts=texts,
+                    embedding=embeddings,
+                    metadatas=metadatas,
+                    collection_name=COLLECTION_NAME,
+                    connection_args={"host": "localhost", "port": "19530"},
+                    text_field="page_content"  # Specify the correct text field
+                )
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"Vector store initialization failed: {str(e)}")
+        else:
+            # Add to existing vector store
+            vector_store.add_texts(texts=texts, metadatas=metadatas)
+
+        return {"status": "success", "inserted": len(docs)}
+
+    except Exception as e:
+        logger.error(f"Error uploading PDF: {e}")
+        logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -250,17 +384,12 @@ async def upload_pdf(file: UploadFile = File(...)):
 app.include_router(rag_router)
 
 
-# Original API server code
-
+# TestRequest model
 class TestRequest(BaseModel):
     model_type: str
     configuration: Dict[str, Any]
     prompt: str
     selected_tests: List[str]
-
-    model_config = {
-        'protected_namespaces': ()
-    }
 
 
 class PromptLoadRequest(BaseModel):
@@ -297,7 +426,7 @@ async def get_evaluators():
                 "id": name,
                 "error": str(e)
             })
-            print(f"Warning: Failed to get metadata for evaluator {name}: {e}")
+            logger.warning(f"Failed to get metadata for evaluator {name}: {e}")
 
     return {
         "success": True,
@@ -414,20 +543,11 @@ async def run_test(request: TestRequest):
 
 @app.get("/")
 def root_api():
-    logger.info("root api called")
-    return {"message": "please use /docs for swagger ui or /redoc for redocs"}
+    logger.info("Root API called")
+    return {"message": "Please use /docs for swagger UI or /redoc for redocs"}
 
-
-# # Import the preload function
-# from framework.rag_backend.models.llm_models import preload_model_in_background
-#
-# # Preload the model when the server starts
-# try:
-#     preload_model_in_background()
-# except ImportError:
-#     logger.warning("Could not import preload_model_in_background function - model will be loaded on first request")
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000, workers=2)
+    uvicorn.run(app, host="0.0.0.0", port=8000, workers=1)  # Reduced workers to 1 for simplicity

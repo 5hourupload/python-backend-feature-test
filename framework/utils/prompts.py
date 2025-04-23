@@ -1,6 +1,6 @@
-# utils/prompts.py
-from typing import List, Optional, NamedTuple
-import os
+# framework/utils/prompts.py
+from pathlib import Path
+from typing import NamedTuple, List
 
 
 class Prompt(NamedTuple):
@@ -10,25 +10,25 @@ class Prompt(NamedTuple):
 
 class PromptCollection:
     def __init__(self):
-        self.prompts: List[Prompt] = []
-        self.categories: List[str] = []
+        self.prompts: list[Prompt] = []
+        self.categories: list[str] = []
 
-    def add_prompt(self, category: str, text: str):
+    def add_prompt(self, category: str, text: str) -> None:
         self.prompts.append(Prompt(category, text))
         if category not in self.categories:
             self.categories.append(category)
 
-    def get_prompts(self, categories: Optional[List[str]] = None) -> List[Prompt]:
+    def get_prompts(self, categories: list[str] | None = None) -> list[Prompt]:
         """Get prompts, optionally filtered by categories."""
         if categories is None:
             return self.prompts
         return [p for p in self.prompts if p.category in categories]
 
-    def get_categories(self) -> List[str]:
+    def get_categories(self) -> list[str]:
         return self.categories
 
 
-def load_prompts(file_path: str) -> PromptCollection:
+def load_prompts(file_path: str | Path) -> PromptCollection:
     """
     Load categorized prompts from a text file.
 
@@ -44,14 +44,17 @@ def load_prompts(file_path: str) -> PromptCollection:
     Categories are single lines that follow blank lines (or start of file).
     All other non-blank lines are prompts belonging to the current category.
     """
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Prompt file not found: {file_path}")
+    # Convert string path to Path if needed
+    path = Path(file_path) if isinstance(file_path, str) else file_path
+
+    if not path.exists():
+        raise FileNotFoundError(f"Prompt file not found: {path}")
 
     prompts = PromptCollection()
     current_category = None
     previous_line_blank = True  # Consider start of file as after a blank line
 
-    with open(file_path, 'r') as file:
+    with open(path, 'r', encoding='utf-8') as file:
         for line in file:
             line = line.strip()
 

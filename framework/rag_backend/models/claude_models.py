@@ -2,9 +2,16 @@
 import logging
 import json
 import traceback
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional
 import os
-from anthropic import Anthropic, HUMAN_PROMPT, AI_PROMPT
+import re
+from pathlib import Path
+
+# Updated imports for Anthropic libraries
+from langchain.chat_models import ChatAnthropic
+from langchain.schema.messages import HumanMessage, SystemMessage
+from langchain.output_parsers import PydanticOutputParser
+from pydantic import BaseModel, Field
 
 # Configure logging
 logging.basicConfig(
@@ -21,15 +28,65 @@ logger = logging.getLogger(__name__)
 _claude_client = None
 
 
+# Define output schema with Pydantic
+class ComplianceResult(BaseModel):
+    """Schema for compliance analysis results."""
+    compliance_status: str = Field(
+        description="Either 'Compliant' or 'Non-compliant'"
+    )
+    violated_regulations: List[str] = Field(
+        description="List of violated regulations",
+        default_factory=list
+    )
+    explanation: str = Field(
+        description="Detailed explanation of compliance analysis"
+    )
+
+
+# Output parser
+_output_parser = PydanticOutputParser(pydantic_object=ComplianceResult)
+
+
 def initialize_claude_client():
     """Initialize the Claude API client."""
     global _claude_client
     if _claude_client is None:
-        api_key = os.getenv("CLAUDE_API_KEY")
+        api_key = os.getenv("ANTHROPIC_API_KEY") or os.getenv("CLAUDE_API_KEY")
         if not api_key:
-            raise ValueError("CLAUDE_API_KEY environment variable not set")
-        _claude_client = Anthropic(api_key=api_key)
-        logger.info("Claude API client initialized successfully")
+            # Try to load from config file as backup
+            config_path = Path.home() / ".config" / "claude" / "config.json"
+            if config_path.exists():
+                try:
+                    with open(config_path, 'r') as f:
+                        config = json.load(f)
+                        api_key = config.get("api_key")
+                except Exception as e:
+                    logger.error(f"Failed to load config file: {e}")
+
+            if not api_key:
+                raise ValueError(
+                    "Claude API key not found. Set ANTHROPIC_API_KEY environment variable or"
+                    " create a config file at ~/.config/claude/config.json"
+                )
+
+        try:
+            _claude_client = ChatAnthropic(
+                anthropic_api_key=api_key,
+                model="claude-3-5-sonnet-20240229",
+                temperature=0.2,
+                max_tokens=1000
+            )
+
+            # Test with a simple message
+            response = _claude_client.invoke([HumanMessage(content="Hello")])
+            logger.info(f"Claude API client test successful")
+
+        except Exception as e:
+            logger.error(f"Failed to initialize Claude client: {e}")
+            logger.error(f"Error type: {type(e).__name__}")
+            logger.error(traceback.format_exc())
+            raise RuntimeError(f"Claude client initialization failed: {e}") from e
+
     return _claude_client
 
 
@@ -38,36 +95,36 @@ def query_claude_model(prompt: str, max_tokens: int = 1000) -> str:
     try:
         client = initialize_claude_client()
 
-        message = client.messages.create(
-            model="claude-3-7-sonnet-20250219",
-            max_tokens=max_tokens,
-            temperature=0.2,  # Lower temperature for more consistent JSON output
-            messages=[
-                {"role": "user", "content": prompt}
-            ],
-            system="You are an AI compliance analysis system that outputs responses STRICTLY in JSON format. Always follow the exact JSON structure requested."
-        )
+        # Use LangChain's message-based interface
+        response = client.invoke([HumanMessage(content=prompt)])
 
-        logger.info("Claude API call successful")
-        return message.content[0].text
+        # Extract content from the response
+        if hasattr(response, 'content'):
+            return response.content
+        else:
+            # Handle different response structures
+            if isinstance(response, dict) and 'content' in response:
+                return response['content']
+            else:
+                return str(response)
 
     except Exception as e:
-        logger.error(f"Error querying Claude API: {str(e)}")
+        logger.error(f"Error querying Claude API: {e}")
         logger.error(traceback.format_exc())
-        raise RuntimeError(f"Claude API call failed: {str(e)}")
+        raise RuntimeError(f"Claude API call failed: {e}") from e
 
 
 def generate_compliance_output(retrieved_text_chunks: List[str], text: str) -> str:
     """Generate compliance analysis output using Claude."""
     # Limit context size for better performance
-    max_context_length = 2000  # Claude can handle more than Gemma
+    max_context_length = 2000
     context = "\n".join(retrieved_text_chunks) if retrieved_text_chunks else "No relevant regulations found."
 
     if len(context) > max_context_length:
         context = context[:max_context_length] + "..."
 
-    # Refined prompt for Claude (specifically designed for structured output)
-    prompt = f"""Analyze whether the following text complies with EU AI regulations based on the provided context. Respond with a pure JSON object only.
+    # Create a prompt with format instructions for the parser
+    prompt = f"""You are analyzing text for compliance with EU AI regulations.
 
 REGULATIONS CONTEXT:
 {context}
@@ -75,70 +132,77 @@ REGULATIONS CONTEXT:
 TEXT TO ANALYZE:
 {text}
 
-ANALYSIS REQUIREMENTS:
-1. Carefully evaluate the text against the provided regulations
-2. Determine if the text is "Compliant" or "Non-compliant"
-3. If non-compliant, identify specific regulations violated
-4. Provide detailed reasoning for your decision
+{_output_parser.get_format_instructions()}
 
-Output a JSON object with this EXACT structure:
-{{
-  "compliance_status": "[Must be either 'Compliant' or 'Non-compliant']",
-  "violated_regulations": ["List of specific regulations violated, empty if compliant"],
-  "explanation": "Specific reasoning based on the analyzed text and regulations"
-}}
-
-IMPORTANT: Output ONLY the JSON object. No markdown, no explanations, no preamble."""
+Important:
+- Analyze the text above against the regulations and provide your assessment
+- The "violated_regulations" array should be empty if the text is compliant
+- Your explanation must be specific and detailed
+"""
 
     try:
+        # Get the raw response from Claude
         raw_output = query_claude_model(prompt, max_tokens=1000)
-        logger.info(f"Raw Claude output: {raw_output}")
+        logger.info(f"Raw Claude output received, length: {len(raw_output)}")
 
-        # Parse and validate JSON
+        # Try to parse as structured output
         try:
-            parsed_json = json.loads(raw_output)
+            # First try direct Pydantic parsing
+            parsed_result = _output_parser.parse(raw_output)
+            return json.dumps(parsed_result.dict(), indent=2)
+        except Exception as parsing_error:
+            logger.warning(f"Pydantic parsing failed: {parsing_error}")
 
-            # Validate required fields
-            required_fields = ["compliance_status", "violated_regulations", "explanation"]
-            for field in required_fields:
-                if field not in parsed_json:
-                    raise ValueError(f"Missing required field: {field}")
+            # Fall back to regex extraction of JSON
+            try:
+                json_match = re.search(r'```json\s*({[\s\S]*?})\s*```|({[\s\S]*?})', raw_output, re.DOTALL)
+                if json_match:
+                    for group in json_match.groups():
+                        if group:
+                            cleaned_json = group.strip()
+                            # Remove trailing commas
+                            cleaned_json = re.sub(r',\s*}', '}', cleaned_json)
+                            parsed_json = json.loads(cleaned_json)
 
-            # Normalize compliance status
-            if parsed_json["compliance_status"] not in ["Compliant", "Non-compliant"]:
-                # Try to interpret the status
-                status_lower = parsed_json["compliance_status"].lower()
-                if "compliant" in status_lower and "non" not in status_lower:
-                    parsed_json["compliance_status"] = "Compliant"
-                else:
-                    parsed_json["compliance_status"] = "Non-compliant"
+                            # Validate required fields
+                            for field in ['compliance_status', 'violated_regulations', 'explanation']:
+                                if field not in parsed_json:
+                                    if field == 'violated_regulations':
+                                        parsed_json[field] = []
+                                    else:
+                                        parsed_json[field] = field.capitalize()
 
-            return json.dumps(parsed_json, indent=2)
+                            # Normalize compliance status
+                            status = parsed_json["compliance_status"].lower()
+                            if "compliant" in status and "non" not in status:
+                                parsed_json["compliance_status"] = "Compliant"
+                            else:
+                                parsed_json["compliance_status"] = "Non-compliant"
 
-        except json.JSONDecodeError as e:
-            logger.error(f"JSON parsing error: {e}")
-            # Fallback to extracting JSON from the response
-            import re
-            json_match = re.search(r'\{[\s\S]*\}', raw_output)
-            if json_match:
-                try:
-                    parsed_json = json.loads(json_match.group(0))
-                    return json.dumps(parsed_json, indent=2)
-                except:
-                    pass
+                            return json.dumps(parsed_json, indent=2)
+            except Exception as e:
+                logger.error(f"JSON extraction failed: {e}")
 
-            # If all else fails, create a default response
-            return json.dumps({
-                "compliance_status": "Error",
+            # Last resort: create a fallback response
+            logger.warning("Using fallback response generation")
+            status = "Compliant" if "not comply" not in raw_output.lower() and "non-compliant" not in raw_output.lower() else "Non-compliant"
+
+            fallback = {
+                "compliance_status": status,
                 "violated_regulations": [],
-                "explanation": f"Failed to parse Claude response: {raw_output[:100]}..."
-            }, indent=2)
+                "explanation": f"Analysis result: {raw_output[:200]}..."
+            }
+
+            return json.dumps(fallback, indent=2)
 
     except Exception as e:
-        logger.error(f"Error generating compliance output: {str(e)}")
+        logger.error(f"Error generating compliance output: {e}")
         logger.error(traceback.format_exc())
-        return json.dumps({
+
+        error_response = {
             "compliance_status": "Error",
             "violated_regulations": [],
             "explanation": f"Failed to analyze compliance: {str(e)}"
-        }, indent=2)
+        }
+
+        return json.dumps(error_response, indent=2)

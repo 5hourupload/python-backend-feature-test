@@ -1,9 +1,9 @@
 # framework/core/test_case.py
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional
 from enum import Enum
 from datetime import datetime
 import uuid
+from typing import Any, Self
 
 
 class TestStatus(Enum):
@@ -18,25 +18,25 @@ class TestStatus(Enum):
 class TestPrompt:
     text: str
     category: str
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class TestCase:
     model_id: str
     model_name: str
-    model_config: Dict[str, Any]
-    prompts: List[TestPrompt]
-    evaluator_ids: List[str]
+    model_config: dict[str, Any]
+    prompts: list[TestPrompt]
+    evaluator_ids: list[str]
 
     # Automatically generated fields
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     status: TestStatus = TestStatus.PENDING
     created_at: datetime = field(default_factory=datetime.now)
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
-    results: List[Dict[str, Any]] = field(default_factory=list)
-    error: Optional[str] = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    results: list[dict[str, Any]] = field(default_factory=list)
+    error: str | None = None
 
     def validate(self) -> bool:
         """Validate that the test case is properly configured"""
@@ -48,7 +48,7 @@ class TestCase:
             return False
         return True
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization"""
         return {
             "id": self.id,
@@ -66,7 +66,7 @@ class TestCase:
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> 'TestCase':
+    def from_dict(cls, data: dict[str, Any]) -> Self:
         """Create from dictionary representation"""
         prompts = [TestPrompt(**p) for p in data["prompts"]]
 
@@ -90,3 +90,4 @@ class TestCase:
         test_case.error = data["error"]
 
         return test_case
+    

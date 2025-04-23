@@ -1,22 +1,34 @@
 # Core Dependencies
-transformers==4.40.2
-huggingface-hub==0.23.0
-tokenizers==0.19.1
+transformers>=4.40.2
+huggingface-hub>=0.23.0
+tokenizers>=0.19.1
 tqdm>=4.65.0
-numpy>=1.20.0,<1.25.0
-requests>=2.26.0,<2.33.0
-fastapi==0.115.2
-starlette==0.40.0
-pydantic==2.9.2
-python-multipart==0.0.5
-uvicorn==0.32.0
-accelerate==0.33.0
+numpy>=1.20.0
+requests>=2.26.0
+fastapi>=0.115.2
+starlette>=0.40.0
+pydantic>=2.9.2      # Ensure compatibility with Python 3.12
+python-multipart>=0.0.5
+uvicorn>=0.32.0
+accelerate>=0.33.0
 
-# SLM Compliance (Compatibility-focused versions)
-pymilvus==2.2.8
-sentence-transformers==2.7.0
-PyMuPDF==1.21.1
-fastapi-utils==0.2.1
+# SLM Compliance
+pymilvus>=2.2.8
+sentence-transformers>=2.7.0
+PyMuPDF>=1.21.1
+fastapi-utils>=0.2.1
+urllib3~=2.4.0
+torch~=2.5.1+cu121
+python-dotenv~=1.1.0
 
-# Claude-powered RAG
-anthropic==0.18.1  # Latest version compatible with Python 3.8
+# LangChain and dependencies
+langchain>=0.1.0
+langchain-community>=0.0.10
+pydantic>=2.0.0
+
+# Document processing
+pypdf>=3.15.1
+
+
+google-generativeai
+langchain-milvus

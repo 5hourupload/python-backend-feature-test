@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Any, List
+from typing import Any, Self  # We still need Any and add Self for classmethods
 
 
 @dataclass
@@ -9,13 +9,13 @@ class EvaluatorMetadata:
     description: str
     version: str
     category: str
-    tags: List[str]
+    tags: list[str]  # Direct built-in list type instead of List[str]
 
     # New fields with defaults for backward compatibility
     output_format: str = "default"
     primary_output_key: str = "score"
-    display_fields: List[Dict[str, Any]] = field(default_factory=list)
-    risk_thresholds: Dict[str, Any] = field(
+    display_fields: list[dict[str, Any]] = field(default_factory=list)
+    risk_thresholds: dict[str, Any] = field(
         default_factory=lambda: {"high": 50, "medium": 20, "low": 0}
     )
 
@@ -27,15 +27,15 @@ class BaseEvaluator(ABC):
         pass
 
     @abstractmethod
-    def evaluate(self, text: str) -> Dict[str, Any]:
+    def evaluate(self, text: str) -> dict[str, Any]:
         pass
 
     @abstractmethod
-    def interpret(self, results: Dict[str, Any]) -> str:
+    def interpret(self, results: dict[str, Any]) -> str:
         pass
 
     @abstractmethod
-    def summarize_category_results(self, category_results: List[Dict[str, Any]]) -> str:
+    def summarize_category_results(self, category_results: list[dict[str, Any]]) -> str:
         """
         Summarize results for a category of prompts.
         Args:
@@ -58,6 +58,6 @@ class BaseLLMInterface(ABC):
 
     @classmethod
     @abstractmethod
-    def get_configuration_schema(cls) -> Dict[str, Any]:
+    def get_configuration_schema(cls) -> dict[str, Any]:
         """Return configuration requirements for the interface"""
         pass
