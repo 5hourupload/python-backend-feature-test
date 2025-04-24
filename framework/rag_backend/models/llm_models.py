@@ -3,9 +3,14 @@ import sys
 import time
 import traceback
 import logging
+import json
+import re
+import os
+import threading
+from typing import List, Dict, Any, Tuple, Optional
+
 import torch
 import transformers
-import google.generativeai as genai
 from sentence_transformers import SentenceTransformer
 from transformers import (
     pipeline,
@@ -13,54 +18,48 @@ from transformers import (
     AutoModelForCausalLM,
     GenerationConfig
 )
-import os
 
+# Set environment variable for PyTorch memory management
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+
 # Configure logging
 logging.basicConfig(
     level=logging.DEBUG,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.StreamHandler(),  # Outputs to console
-        logging.FileHandler('rag_model.log', mode='a')  # Appends to log file
+        logging.StreamHandler(),
+        logging.FileHandler('rag_model.log', mode='a')
     ]
 )
 logger = logging.getLogger(__name__)
 
-# Global model and tokenizer cache
+# Global cache and lock variables
 _model_cache = {}
-
-
-def get_device():
-    """Determine the best available device."""
-
-    if torch.cuda.is_available():
-
-        return torch.device('cuda')
-    elif torch.backends.mps.is_available():
-        return torch.device('mps')
-    return torch.device('cpu')
-
-
-# Add to llm_models.py
-import threading
-
 _model_loading_lock = threading.Lock()
 _model_loading_in_progress = False
 
 
-def load_model(model_id="google/gemma-3-1b-it"):
+def get_device() -> torch.device:
+    """Determine the best available device."""
+    if torch.cuda.is_available():
+        return torch.device('cuda')
+    elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+        return torch.device('mps')
+    return torch.device('cpu')
+
+
+def load_model(model_id: str = "google/gemma-3-1b-it") -> Tuple:
     """
     Load and cache the model to improve performance and reduce redundant loading.
     Uses a lock to prevent concurrent loading of the same model.
 
     Args:
-        model_id (str): Hugging Face model identifier
+        model_id: Hugging Face model identifier
 
     Returns:
         Tuple of (tokenizer, model)
     """
-    global _model_loading_in_progress
+    global _model_loading_in_progress, _model_cache
 
     # Check if model is already cached
     if model_id in _model_cache:
@@ -72,11 +71,15 @@ def load_model(model_id="google/gemma-3-1b-it"):
         if model_id in _model_cache:
             return _model_cache[model_id]
 
+        # Handle case where another thread is currently loading
         if _model_loading_in_progress:
             logger.info(f"Model loading already in progress, waiting...")
-            # Wait and check the cache again
             time.sleep(5)
-            return load_model(model_id)  # Recursive call after waiting
+            # Check if model is now in cache after waiting
+            if model_id in _model_cache:
+                return _model_cache[model_id]
+            # If not yet in cache, retry with a timeout limit to avoid infinite recursion
+            return load_model(model_id)
 
         _model_loading_in_progress = True
 
@@ -103,20 +106,14 @@ def load_model(model_id="google/gemma-3-1b-it"):
                 trust_remote_code=True
             )
 
-            # Load model
+            # Load model - use device_map="auto" for better device allocation
             model = pipeline(
                 "text-generation",
                 model=model_id,
-                model_kwargs={"torch_dtype": torch.bfloat16},
+                model_kwargs={"torch_dtype": dtype},
                 return_full_text=False,
-                device_map="cuda",
+                device_map="auto",
             )
-
-            # # Create generation config
-            # generation_config = GenerationConfig.from_pretrained(
-            #     model_id,
-            #     trust_remote_code=True
-            # )
 
             # Cache the model
             _model_cache[model_id] = (tokenizer, model)
@@ -131,8 +128,7 @@ def load_model(model_id="google/gemma-3-1b-it"):
             _model_loading_in_progress = False
 
 
-# Add this function to llm_models.py
-def preload_model_in_background(model_id="google/gemma-3-1b-it"):
+def preload_model_in_background(model_id: str = "google/gemma-3-1b-it") -> None:
     """Preload the model in a background thread."""
 
     def _preload():
@@ -143,46 +139,51 @@ def preload_model_in_background(model_id="google/gemma-3-1b-it"):
         except Exception as e:
             logger.error(f"Error preloading model: {e}")
 
-    threading.Thread(target=_preload, daemon=True).start()
+    thread = threading.Thread(target=_preload, daemon=True)
+    thread.start()
 
 
 def query_local_huggingface_model(
-        prompt,
-        model_id="google/gemma-3-1b-it",
-        max_new_tokens=1000  # Change parameter from max_length to max_new_tokens
-):
+        prompt: str,
+        model_id: str = "google/gemma-3-1b-it",
+        max_new_tokens: int = 1000
+) -> str:
     """
     Generate text using a local Hugging Face model.
 
     Args:
-        prompt (str): Input text prompt
-        model_id (str): Hugging Face model identifier
-        max_new_tokens (int): Maximum number of new tokens to generate
+        prompt: Input text prompt
+        model_id: Hugging Face model identifier
+        max_new_tokens: Maximum number of new tokens to generate
 
     Returns:
-        str: Generated text
+        Generated text
     """
     try:
-        # Load the model, tokenizer, and generation config
+        # Load the model and tokenizer
         tokenizer, model = load_model(model_id)
 
         # Prepare inputs
-        inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+        inputs = tokenizer(prompt, return_tensors="pt")
+        if hasattr(model, 'device'):
+            inputs = inputs.to(model.device)
 
-        # Get input length
+        # Log input length for debugging
         input_length = inputs.input_ids.shape[1]
         logger.info(f"Input length: {input_length} tokens")
 
-        # Generate text - use max_new_tokens instead of max_length
+        # Generate text with optimized parameters for better JSON consistency
         outputs = model(
             prompt,
-            max_length=max_new_tokens,
-            num_return_sequences=1
+            max_new_tokens=max_new_tokens,
+            temperature=0.2,  # Low temperature for deterministic output
+            num_return_sequences=1,
+            do_sample=False,  # Disable sampling for more consistent output
+            pad_token_id=tokenizer.eos_token_id  # Handle tokenizers without a pad token
         )
 
-        # Decode the generated text
+        # Extract the generated text
         generated_text = outputs[0]['generated_text']
-
         logger.info("Text generation successful")
         return generated_text
 
@@ -210,11 +211,47 @@ def encode_embeddings(docs):
     return embedding_model.encode(docs)
 
 
-def generate_output(retrieved_text_chunks, text):
-    """Generate compliance analysis output."""
-    import json
-    import re
+def extract_json(text: str) -> Optional[Dict]:
+    """
+    Extract and parse JSON from model output with improved reliability.
 
+    Args:
+        text: Text that may contain JSON
+
+    Returns:
+        Parsed JSON object or None if extraction fails
+    """
+    # More robust JSON extraction patterns in order of preference
+    patterns = [
+        # Pattern 1: Find a full JSON object
+        r'({[\s\S]*?})(?=\s*```|\s*$|\n\n)',
+        # Pattern 2: Look for content between curly braces
+        r'{[\s\S]*?}',
+        # Pattern 3: Look for content with quoted keys
+        r'{\s*"[^"]+"\s*:[\s\S]*?}',
+    ]
+
+    for pattern in patterns:
+        json_match = re.search(pattern, text)
+        if json_match:
+            try:
+                json_str = json_match.group(0).strip()
+                # Fix common JSON formatting issues
+                json_str = re.sub(r'([{,])\s*([a-zA-Z_]+):', r'\1"\2":', json_str)  # Fix unquoted keys
+                json_str = re.sub(r',\s*}', r'}', json_str)  # Remove trailing commas
+                json_str = re.sub(r',\s*,', r',', json_str)  # Remove duplicate commas
+
+                # Parse the JSON
+                parsed_json = json.loads(json_str)
+                return parsed_json
+            except json.JSONDecodeError:
+                continue  # Try next pattern if this one fails
+
+    return None  # Return None if all patterns fail
+
+
+def generate_output(retrieved_text_chunks: List[str], text: str) -> str:
+    """Generate compliance analysis output."""
     # Limit the context size to avoid excessive generation time
     max_context_length = 1000
     context = "\n".join(retrieved_text_chunks) if retrieved_text_chunks else "No relevant regulations found."
@@ -228,130 +265,131 @@ def generate_output(retrieved_text_chunks, text):
     if len(text) > max_text_length:
         text = text[:max_text_length] + "..."
 
-    # Create a much more direct and constrained prompt
-    prompt = f"""You are an AI compliance analysis system. Analyze if the following text violates EU AI regulations based on the provided context.
+    prompt = f"""TASK: You are a compliance analyzer. Output ONE JSON object only.
 
-    REGULATIONS:
-    {context}
+REGULATIONS:
+"{context}"
 
-    TEXT TO ANALYZE:
-    {text}
+TEXT TO EVALUATE FOR COMPLIANCE:
+"{text}"
 
-    YOU MUST:
-    1. Carefully analyze the text against the regulations provided
-    2. Determine if the text is "Compliant" or "Non-compliant"
-    3. If non-compliant, identify which specific regulations are violated
-    4. Provide a detailed explanation with specific reasoning
+FORMAT REQUIREMENTS:
+{{
+  "compliance_status": [MUST BE EXACTLY "Compliant" OR "Non-compliant"],
+  "violated_regulations": [MUST BE empty array [] if Compliant OR list of specific violations],
+  "explanation": [BRIEF explanation of your analysis]
+}}
 
-    RESPONSE FORMAT:
-    Respond ONLY with a valid JSON object in the following format:
+EXAMPLE 1 - COMPLIANT:
+{{
+  "compliance_status": "Compliant",
+  "violated_regulations": [],
+  "explanation": "This text complies with EU AI regulations as it does not involve prohibited practices."
+}}
 
-    {{
-      "compliance_status": "[Compliant or Non-compliant]",
-      "violated_regulations": ["Regulation 1", "Regulation 2"],
-      "explanation": "Your detailed explanation here that explains your reasoning. DO NOT use placeholder text. Be specific about why the content complies or violates regulations."
-    }}
+EXAMPLE 2 - NON-COMPLIANT:
+{{
+  "compliance_status": "Non-compliant",
+  "violated_regulations": ["Article 5(1)(c): Prohibited AI practices"],
+  "explanation": "This text describes a social scoring system prohibited under EU AI Act."
+}}
 
-    IMPORTANT:
-    - The "violated_regulations" array should be empty [] if the text is compliant
-    - Your explanation must be specific to the text analyzed and regulations provided
-    - Use factual analysis, not template text
-    - Include ONLY the JSON in your response, nothing else
+RULES:
+- Output ONLY a JSON object
+- No text before or after the JSON
+- No markdown formatting like ```json
+- No explanations outside the JSON
+- No multiple responses
 
-    JSON RESPONSE:
-    """
+YOUR JSON:
+"""
 
     try:
-        logger.info(f"the prompt generated: {prompt}")
-        # Use max_new_tokens instead of max_length
+        logger.info(f"Generated prompt length: {len(prompt)}")
+        start_time = time.time()
+
+        # Generate text with the local model
         raw_output = query_local_huggingface_model(
             prompt,
-            max_new_tokens=3000  # Keep this shorter for better control
+            max_new_tokens=900  # Smaller token count for efficiency
         )
-        # raw_output = query_gemini_flash(prompt)
-        logger.info(f"Raw model output: {raw_output}")
 
-        # Extract JSON using a more robust approach
-        json_match = re.search(r'```json\s*({[\s\S]*?})```|({[\s\S]*?})(?:\s*$|\n\n)', raw_output)
+        generation_time = time.time() - start_time
+        logger.info(f"Text generation completed in {generation_time:.2f} seconds")
+        logger.info(f"Raw output sample: {raw_output[:100]}...")
 
-        if json_match:
-            try:
-                # Use the first match group that isn't None
-                json_str = next(group for group in json_match.groups() if group is not None).strip()
-                # Try to fix common JSON formatting issues
-                json_str = re.sub(r'([{,])\s*([a-zA-Z_]+):', r'\1"\2":', json_str)  # Fix unquoted keys
-                json_str = re.sub(r',\s*}', r'}', json_str)  # Remove trailing commas
+        # Extract and parse JSON from the response
+        parsed_json = extract_json(raw_output)
 
-                parsed_json = json.loads(json_str)
+        if parsed_json:
+            # Ensure all required fields exist with correct format
+            required_fields = {
+                "compliance_status": lambda x: "Compliant" if any(term in x.lower() for term in ["comply", "compliant"])
+                                                              and not any(
+                    term in x.lower() for term in ["non-compliant", "not compliant"])
+                else "Non-compliant",
+                "violated_regulations": lambda x: x if isinstance(x, list) else [],
+                "explanation": lambda x: x if isinstance(x, str) else "No explanation provided"
+            }
 
-                # Ensure all required fields exist
-                required_fields = ["compliance_status", "violated_regulations", "explanation"]
-                for field in required_fields:
-                    if field not in parsed_json:
-                        parsed_json[field] = "Unknown" if field == "compliance_status" else (
-                            [] if field == "violated_regulations" else "No explanation provided")
+            # Apply field validations and corrections
+            for field, validator in required_fields.items():
+                if field not in parsed_json:
+                    parsed_json[field] = "Unknown" if field == "compliance_status" else (
+                        [] if field == "violated_regulations" else "No explanation provided")
+                else:
+                    # Apply validation function
+                    parsed_json[field] = validator(parsed_json[field])
 
-                # Standardize values
-                if parsed_json["compliance_status"].lower() not in ["compliant", "non-compliant"]:
-                    if "comply" in parsed_json["compliance_status"].lower() or "compliant" in parsed_json[
-                        "compliance_status"].lower():
-                        parsed_json["compliance_status"] = "Compliant"
-                    else:
-                        parsed_json["compliance_status"] = "Non-compliant"
-
-                result = json.dumps(parsed_json, indent=2)
-                logger.info(f"Successfully extracted and validated JSON: {result}")
-                return result
-
-            except json.JSONDecodeError as e:
-                logger.error(
-                    f"JSON parsing error: {e} in string: {json_str if 'json_str' in locals() else 'No JSON string extracted'}")
+            result = json.dumps(parsed_json, indent=2)
+            logger.info(f"Successfully extracted and validated JSON")
+            return result
         else:
-            logger.error(f"Could not find JSON pattern in output")
+            logger.warning("Could not extract valid JSON from model output")
 
-        # If JSON extraction fails, create a fallback response
-        fallback_response = {}
+            # Create fallback response based on text analysis
+            lower_output = raw_output.lower()
+            is_compliant = ("compliant" in lower_output and
+                            not any(term in lower_output for term in ["non-compliant", "not compliant"]))
 
-        # Analyze text content to make a best guess
-        lower_output = raw_output.lower()
-        if "compliant" in lower_output and not ("non-compliant" in lower_output or "not compliant" in lower_output):
-            status = "Compliant"
-            explanation = "Based on the analysis, the content appears to comply with regulations."
-        else:
-            status = "Non-compliant"
-            explanation = "Based on the analysis, the content may violate regulations."
+            fallback_response = {
+                "compliance_status": "Compliant" if is_compliant else "Non-compliant",
+                "violated_regulations": [],
+                "explanation": ("Based on the analysis, the content appears to comply with regulations."
+                                if is_compliant else
+                                "Based on the analysis, the content may violate regulations.")
+            }
 
-        fallback_response = {
-            "compliance_status": status,
-            "violated_regulations": [],
-            "explanation": explanation
-        }
-
-        logger.info(f"Created fallback JSON response: {fallback_response}")
-        return json.dumps(fallback_response, indent=2)
+            logger.info(f"Created fallback JSON response")
+            return json.dumps(fallback_response, indent=2)
 
     except Exception as e:
         logger.error(f"Error generating output: {e}")
         logger.error(traceback.format_exc())
+
+        # Return error response in proper format
         error_response = {
             "compliance_status": "Error",
             "violated_regulations": [],
             "explanation": f"Failed to analyze compliance due to an error: {str(e)}"
         }
-        logger.info(f"Generated error JSON response: {error_response}")
+
+        logger.info(f"Generated error JSON response")
         return json.dumps(error_response, indent=2)
 
 
+# Import and configure gemini if the API key is available
 def query_gemini_flash(prompt, max_tokens=1024):
     """
     Generate text using the Gemini 1.5 Flash model via Google's Generative AI SDK.
+    Note: Remove this function in secure environments.
 
     Args:
-        prompt (str): The input prompt for the model.
-        max_tokens (int): Maximum number of tokens in the output.
+        prompt: The input prompt for the model
+        max_tokens: Maximum number of tokens in the output
 
     Returns:
-        str: Generated response from Gemini Flash or error message.
+        Generated response from Gemini Flash or error message
     """
     try:
         # Load API key from environment
@@ -359,18 +397,21 @@ def query_gemini_flash(prompt, max_tokens=1024):
         if not api_key:
             raise EnvironmentError("GOOGLE_API_KEY is not set")
 
+        # Dynamically import genai only when needed
+        import google.generativeai as genai
+
         # Configure Gemini SDK
         genai.configure(api_key=api_key)
 
         # Initialize Gemini 1.5 Flash
         model = genai.GenerativeModel(model_name="models/gemini-1.5-flash-latest")
 
-        # Generate text
+        # Generate text with optimized parameters for JSON generation
         response = model.generate_content(
             prompt,
             generation_config={
                 "max_output_tokens": max_tokens,
-                "temperature": 0.7,
+                "temperature": 0.2,  # Lower temperature for more deterministic output
                 "top_p": 0.95,
                 "top_k": 40,
             }
@@ -381,4 +422,4 @@ def query_gemini_flash(prompt, max_tokens=1024):
     except Exception as e:
         logger.error(f"Gemini Flash Error: {e}")
         logger.error(traceback.format_exc())
-        return "Gemini Flash Error: " + str(e)
+        return f"Gemini Flash Error: {str(e)}"

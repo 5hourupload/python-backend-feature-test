@@ -9,7 +9,7 @@ import concurrent.futures
 
 # for updated lifespan function
 from contextlib import asynccontextmanager
-
+from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection
 from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -23,7 +23,26 @@ import logging
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.embeddings import HuggingFaceEmbeddings
+COLLECTION_NAME = "ComplyAI_New2"
+connections.connect("default", host="localhost", port="19530")
+EMBEDDING_DIM = 768
 
+fields = [
+    FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+    FieldSchema(name="metadata", dtype=DataType.VARCHAR, max_length=600),
+    FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=768),
+]
+
+# Step 3: Create Collection Schema
+schema = CollectionSchema(fields=fields, description="Example collection")
+
+# Step 4: Create Collection
+milvus_collection = Collection(
+    name=COLLECTION_NAME,
+    schema=schema,
+    using="default",
+    shards_num=2  # number of shards, adjust as needed
+)
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -80,7 +99,7 @@ embeddings_model = None
 vector_store = None
 
 # New collection name to avoid schema issues
-COLLECTION_NAME = "ComplyAI_New"
+
 
 
 def get_embeddings_model():
