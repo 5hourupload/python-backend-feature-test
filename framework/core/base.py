@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Self  # We still need Any and add Self for classmethods
+from typing import Any, List, Dict, Self  # We still need Any and add Self for classmethods
 
 
 @dataclass
@@ -64,3 +64,5 @@ class BaseLLMInterface(ABC):
     def get_configuration_schema(cls) -> dict[str, Any]:
         """Return configuration requirements for the interface"""
         pass
+
+

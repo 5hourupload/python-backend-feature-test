@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 # Updated imports for Anthropic libraries
-from langchain.chat_models import ChatAnthropic
+from langchain_community.chat_models import ChatAnthropic
 from langchain.schema.messages import HumanMessage, SystemMessage
 from langchain.output_parsers import PydanticOutputParser
 from pydantic import BaseModel, Field
@@ -127,17 +127,18 @@ def generate_compliance_output(retrieved_text_chunks: List[str], text: str) -> s
     prompt = f"""You are analyzing text for compliance with EU AI regulations.
 
 REGULATIONS CONTEXT:
-{context}
+"{context}"
 
 TEXT TO ANALYZE:
-{text}
+"{text}"
 
 {_output_parser.get_format_instructions()}
 
 Important:
-- Analyze the text above against the regulations and provide your assessment
+- Analyze the TEXT above against the REGULATIONS CONTEXT and provide your assessment
 - The "violated_regulations" array should be empty if the text is compliant
 - Your explanation must be specific and detailed
+- Output ONLY a JSON object of the specified structure
 """
 
     try:

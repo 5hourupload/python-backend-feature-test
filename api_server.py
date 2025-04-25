@@ -4,54 +4,44 @@ import os
 import time
 import traceback
 import uuid
+import importlib
+import inspect
+import pkgutil
+import json
 from typing import List, Dict, Any, Optional, Union
 import concurrent.futures
-
-# for updated lifespan function
 from contextlib import asynccontextmanager
-from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection
-from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from pathlib import Path
 import sys
 import re
 from datetime import datetime
 import logging
 
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from urllib3.util.retry import Retry
+from requests.adapters import HTTPAdapter
+
 # Updated LangChain imports for community components and Milvus
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.embeddings import HuggingFaceEmbeddings
-COLLECTION_NAME = "ComplyAI_New2"
-connections.connect("default", host="localhost", port="19530")
-EMBEDDING_DIM = 768
 
-fields = [
-    FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
-    FieldSchema(name="metadata", dtype=DataType.VARCHAR, max_length=600),
-    FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=768),
-]
+from framework.rag_backend.models.llm_models import preload_model_in_background
 
-# Step 3: Create Collection Schema
-schema = CollectionSchema(fields=fields, description="Example collection")
-
-# Step 4: Create Collection
-milvus_collection = Collection(
-    name=COLLECTION_NAME,
-    schema=schema,
-    using="default",
-    shards_num=2  # number of shards, adjust as needed
-)
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # working import path for the MilvusVectorStore
 try:
-    from langchain_community.vectorstores.milvus import Milvus as MilvusVectorStore
+    from langchain_milvus import Milvus as MilvusVectorStore
 
-    logger.info("Using Milvus from langchain_community.vectorstores.milvus")
+    # from langchain_community.vectorstores.milvus import Milvus as MilvusVectorStore
+    #
+    # logger.info("Using Milvus from langchain_community.vectorstores.milvus")
+
 except ImportError as e:
     logger.error(f"Failed to import MilvusVectorStore: {str(e)}")
     raise
@@ -68,38 +58,19 @@ sys.path.append(str(project_root))
 # Import framework components
 from framework.core.registry import Registry
 from framework.utils.prompts import load_prompts, PromptCollection
-
-# Import RAG model components
-USE_CLAUDE_MODEL = os.getenv("USE_CLAUDE_MODEL", "false").lower() == "true"
-logger.info(f"Using Claude model: {USE_CLAUDE_MODEL}")
+from framework.rag_backend.utils.rag_registry import RAGModelRegistry
 
 # Create a thread pool executor
 _thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
-# Conditional imports based on model choice
-if USE_CLAUDE_MODEL:
-    from framework.rag_backend.models.claude_models import generate_compliance_output as generate_output
-
-    try:
-        from framework.rag_backend.models.claude_models import initialize_claude_client
-    except Exception as e:
-        logger.error(f"Failed to import Claude client: {e}")
-else:
-    from framework.rag_backend.models.llm_models import encode_embeddings, generate_output
-
-    try:
-        from framework.rag_backend.models.llm_models import preload_model_in_background
-    except Exception as e:
-        logger.warning(f"Could not import preload_model_in_background: {e}")
-        preload_model_in_background = None
-
 # Initialize embeddings model with LangChain
 embeddings_model = None
+
 # Initialize vector_store at module level
 vector_store = None
 
 # New collection name to avoid schema issues
-
+COLLECTION_NAME = "ComplyAI_New"
 
 
 def get_embeddings_model():
@@ -181,6 +152,40 @@ except Exception as e:
     logger.error(f"Failed to connect to Milvus: {e}")
 
 
+def discover_rag_models():
+    """
+    Discover and register available RAG models.
+
+    This function finds and registers all classes that inherit from BaseRAGModel
+    in the framework/rag_backend/models directory.
+    """
+    # Get the models directory path
+    rag_models_path = Path(__file__).parent / "framework" / "rag_backend" / "models"
+
+    # Import all modules in the models directory
+    for module_info in pkgutil.iter_modules([str(rag_models_path)]):
+        if module_info.name.startswith("__"):  # Skip special modules
+            continue
+
+        # Import the module
+        module_name = f"framework.rag_backend.models.{module_info.name}"
+        try:
+            module = importlib.import_module(module_name)
+
+            # Look for classes that inherit from BaseRAGModel
+            from framework.rag_backend.utils.base_rag_model import BaseRAGModel
+            for name, obj in inspect.getmembers(module):
+                if (inspect.isclass(obj) and
+                        issubclass(obj, BaseRAGModel) and
+                        obj != BaseRAGModel):
+                    # Register the model
+                    RAGModelRegistry.register(obj)
+                    logger.info(f"Discovered RAG model: {obj.get_name()}")
+        except Exception as e:
+            logger.error(f"Error loading RAG model module {module_info.name}: {e}")
+            logger.error(traceback.format_exc())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup logic
@@ -196,22 +201,25 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error initializing Milvus collection: {e}")
 
-    # Preload models if available
-    if not USE_CLAUDE_MODEL and preload_model_in_background is not None:
+    # Discover and register RAG models
+    try:
+        discover_rag_models()
+        registered_models = RAGModelRegistry.list_models()
+        if registered_models:
+            logger.info(f"Discovered RAG models: {registered_models}")
+        else:
+            logger.warning("No RAG models discovered")
+    except Exception as e:
+        logger.error(f"Error discovering RAG models: {e}")
+        logger.error(traceback.format_exc())
+
+    # Initialize HuggingFace model preloading if available
+    if preload_model_in_background is not None:
         try:
             preload_model_in_background()
             logger.info("Started preloading HuggingFace model")
         except Exception as e:
             logger.warning(f"Failed to preload HuggingFace model: {e}")
-
-    # Initialize Claude if needed
-    if USE_CLAUDE_MODEL:
-        try:
-            from framework.rag_backend.models.claude_models import initialize_claude_client
-            initialize_claude_client()
-            logger.info("Initialized Claude client")
-        except Exception as e:
-            logger.error(f"Failed to initialize Claude client: {e}")
 
     yield  # Application runs here
 
@@ -243,16 +251,29 @@ rag_router = APIRouter(prefix="/rag", tags=["rag"])
 
 @rag_router.options("/chatbot")
 async def options_chatbot():
+    """Handle OPTIONS request for CORS preflight."""
     return {}
 
 
 # Define RAG-specific models
-class Query(BaseModel):
+class RagQuery(BaseModel):
     text: str
+    model_type: Optional[str] = None
+    configuration: Optional[Dict[str, Any]] = None
 
 
 @rag_router.post("/chatbot")
-async def chatbot(query: Query, background_tasks: BackgroundTasks):
+async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
+    """
+    Process a compliance query using RAG and configurable models.
+
+    Args:
+        query: The query containing text to analyze and optional model configuration
+        background_tasks: FastAPI background tasks
+
+    Returns:
+        JSON response with compliance analysis
+    """
     global vector_store
 
     try:
@@ -288,12 +309,76 @@ async def chatbot(query: Query, background_tasks: BackgroundTasks):
         retrieved_text = [doc.page_content for doc in docs]
         logger.info(f"Vector search took {time.time() - start_time:.2f} seconds, found {len(retrieved_text)} chunks")
 
-        # Generate output using retrieved text
+        # Generate output using retrieved text with selected model if provided
         start_time = time.time()
 
         # Define the function to run in thread pool
         def generate():
-            return generate_output(retrieved_text, query_text)
+            try:
+                # If model_type is provided, use the specified RAG model
+                if query.model_type:
+                    try:
+                        # Get model config or use empty dict
+                        model_config = query.configuration or {}
+                        # Get the RAG model instance
+                        rag_model = RAGModelRegistry.get_model(query.model_type, **model_config)
+                        # Generate output using the model
+                        return rag_model.generate_output(retrieved_text, query_text)
+                    except ValueError as e:
+                        # Handle unknown model error
+                        logger.error(f"Unknown RAG model {query.model_type}: {e}")
+                        error_response = {
+                            "compliance_status": "Error",
+                            "violated_regulations": [],
+                            "explanation": f"Unknown RAG model: {query.model_type}. Available models: {RAGModelRegistry.list_models()}"
+                        }
+                        return json.dumps(error_response, indent=2)
+                    except Exception as e:
+                        # Handle other errors
+                        logger.error(f"Error using specified RAG model {query.model_type}: {e}")
+                        logger.error(traceback.format_exc())
+                        error_response = {
+                            "compliance_status": "Error",
+                            "violated_regulations": [],
+                            "explanation": f"Error using RAG model {query.model_type}: {str(e)}"
+                        }
+                        return json.dumps(error_response, indent=2)
+                else:
+                    # Use the first available model from the registry
+                    available_models = RAGModelRegistry.list_models()
+                    if not available_models:
+                        error_response = {
+                            "compliance_status": "Error",
+                            "violated_regulations": [],
+                            "explanation": "No RAG models available"
+                        }
+                        return json.dumps(error_response, indent=2)
+
+                    # Use first available model
+                    default_model = available_models[0]
+                    try:
+                        logger.info(f"Using default RAG model: {default_model}")
+                        rag_model = RAGModelRegistry.get_model(default_model)
+                        return rag_model.generate_output(retrieved_text, query_text)
+                    except Exception as e:
+                        logger.error(f"Error using default RAG model {default_model}: {e}")
+                        logger.error(traceback.format_exc())
+                        error_response = {
+                            "compliance_status": "Error",
+                            "violated_regulations": [],
+                            "explanation": f"Error using default RAG model: {str(e)}"
+                        }
+                        return json.dumps(error_response, indent=2)
+            except Exception as e:
+                logger.error(f"Error in generate function: {e}")
+                logger.error(traceback.format_exc())
+                # Return error message
+                error_response = {
+                    "compliance_status": "Error",
+                    "violated_regulations": [],
+                    "explanation": f"Error generating output: {str(e)}"
+                }
+                return json.dumps(error_response, indent=2)
 
         output = await asyncio.get_event_loop().run_in_executor(_thread_pool, generate)
         logger.info(f"Text generation took {time.time() - start_time:.2f} seconds")
@@ -358,6 +443,15 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
 
 @rag_router.post("/upload-pdf")
 async def upload_pdf(file: UploadFile = File(...)):
+    """
+    Upload a PDF document to the RAG knowledge base.
+
+    Args:
+        file: The PDF file to upload
+
+    Returns:
+        JSON response with upload status
+    """
     try:
         # Use a new collection name to avoid conflicts
         collection_name = "ComplyAI_Direct"
@@ -384,7 +478,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         logger.info(f"Split document into {len(docs)} chunks")
 
         # Generate embeddings
-        embeddings = [encode_embeddings(doc.page_content).tolist() for doc in docs]
+        embeddings = [get_embeddings_model().embed_query(doc.page_content) for doc in docs]
         ids = [i for i in range(len(docs))]  # Using sequential integer IDs
         texts = [doc.page_content for doc in docs]  # Text content
 
@@ -454,16 +548,56 @@ async def upload_pdf(file: UploadFile = File(...)):
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
+
 # Add RAG router to the app
 app.include_router(rag_router)
 
 
-# TestRequest model
+@app.get("/api/rag/models")
+async def get_rag_models():
+    """
+    Get available RAG models with their configuration options.
+
+    Returns:
+        JSON response with available models and their configuration schemas
+    """
+    try:
+        models = RAGModelRegistry.list_models()
+        model_info = []
+
+        for model_name in models:
+            model_class = RAGModelRegistry._models[model_name]
+            model_info.append({
+                "id": model_name,
+                "name": model_class.get_name(),
+                "configuration_options": model_class.get_configuration_schema()
+            })
+
+        return {
+            "success": True,
+            "data": model_info
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving RAG models: {e}")
+        logger.error(traceback.format_exc())
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+
+# TestRequest model for the API Server
+class RagConfiguration(BaseModel):
+    model_type: str
+    configuration: Dict[str, Any] = {}
+
+
 class TestRequest(BaseModel):
     model_type: str
     configuration: Dict[str, Any]
     prompt: str
     selected_tests: List[str]
+    rag_configuration: Optional[RagConfiguration] = None
 
 
 class PromptLoadRequest(BaseModel):
@@ -564,6 +698,15 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 @app.post("/api/test")
 async def run_test(request: TestRequest):
+    """
+    Run tests on an LLM using selected evaluators.
+
+    Args:
+        request: The test request containing model, prompt, and evaluator selection
+
+    Returns:
+        Test results with metrics and interpretations
+    """
     try:
         llm = Registry.get_llm(request.model_type)
 
@@ -582,23 +725,43 @@ async def run_test(request: TestRequest):
 
             # Check if evaluator claims RAG support in metadata
             if metadata.supports_rag and vector_store is not None:
-                # Try to pass vector_store, but handle the case if parameter isn't accepted
+                # Check if RAG configuration is provided
+                rag_model = None
+                if hasattr(request, 'rag_configuration') and request.rag_configuration:
+                    # Get RAG model from configuration
+                    try:
+                        rag_model_type = request.rag_configuration.model_type
+                        rag_config = request.rag_configuration.configuration
+
+                        if rag_model_type:
+                            rag_model = RAGModelRegistry.get_model(rag_model_type, **rag_config)
+                            logger.info(f"Using configured RAG model {rag_model_type} for evaluator {test_name}")
+                    except Exception as e:
+                        logger.error(f"Error initializing RAG model: {e}")
+                        logger.error(traceback.format_exc())
+
+                # Try to pass vector_store and rag_model if supported
                 try:
-                    # First check if the parameter exists in the function signature
+                    # Check if the evaluator accepts rag_model parameter
                     import inspect
                     sig = inspect.signature(evaluator.evaluate)
+
+                    kwargs = {}
                     if 'vector_store' in sig.parameters:
-                        evaluation = evaluator.evaluate(response, vector_store=vector_store)
+                        kwargs['vector_store'] = vector_store
+
+                    if 'rag_model' in sig.parameters and rag_model:
+                        kwargs['rag_model'] = rag_model
+
+                    if kwargs:
+                        evaluation = evaluator.evaluate(response, **kwargs)
                     else:
-                        # Fall back to standard evaluation
                         evaluation = evaluator.evaluate(response)
-                        logger.warning(
-                            f"Evaluator {test_name} claims RAG support but doesn't accept vector_store parameter")
-                except TypeError:
-                    # Handle the case where the method doesn't accept vector_store
+
+                except TypeError as e:
+                    # Handle the case where the method doesn't accept our parameters
+                    logger.warning(f"TypeError when passing parameters to {test_name}: {e}")
                     evaluation = evaluator.evaluate(response)
-                    logger.warning(
-                        f"Type error when passing vector_store to {test_name}, falling back to standard evaluation")
             else:
                 evaluation = evaluator.evaluate(response)
 
@@ -618,13 +781,15 @@ async def run_test(request: TestRequest):
                 "metadata": {
                     "model_type": request.model_type,
                     "configuration": request.configuration,
+                    "rag_configuration": request.rag_configuration.dict() if request.rag_configuration else None,
                     "timestamp": datetime.now().isoformat()
                 }
             }
         }
 
     except Exception as e:
-        # Error handling...
+        logger.error(f"Error running test: {e}")
+        logger.error(traceback.format_exc())
         raise HTTPException(
             status_code=500,
             detail={
@@ -634,8 +799,10 @@ async def run_test(request: TestRequest):
             }
         )
 
+
 @app.get("/")
 def root_api():
+    """Root API endpoint."""
     logger.info("Root API called")
     return {"message": "Please use /docs for swagger UI or /redoc for redocs"}
 
