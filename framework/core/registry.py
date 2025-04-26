@@ -99,18 +99,27 @@ class Registry:
         cls._llm_interfaces[llm_class.get_name()] = llm_class
 
     @classmethod
-    def get_evaluator(cls, name: str) -> BaseEvaluator:
-        """Get an instance of a registered evaluator"""
+    def get_evaluator(cls, name: str, **kwargs) -> BaseEvaluator:
+        """
+        Get an instance of a registered evaluator.
+
+        Args:
+            name: The name of the evaluator to get
+            **kwargs: Additional parameters to pass to the evaluator constructor
+
+        Returns:
+            An instance of the requested evaluator
+        """
         if name not in cls._evaluators:
             available_evaluators = ", ".join(cls._evaluators.keys()) or "none"
             raise ValueError(f"Unknown evaluator: '{name}'. Available evaluators: {available_evaluators}")
 
         try:
-            return cls._evaluators[name]()
+            # Pass any additional parameters to the evaluator constructor
+            return cls._evaluators[name](**kwargs)
         except Exception as e:
             # Improved error message with the original exception chained
             raise RuntimeError(f"Failed to instantiate evaluator '{name}'") from e
-
     @classmethod
     def get_llm(cls, name: str) -> BaseLLMInterface:
         """Get an instance of a registered LLM interface"""

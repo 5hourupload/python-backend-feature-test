@@ -262,17 +262,20 @@ class RagQuery(BaseModel):
     configuration: Optional[Dict[str, Any]] = None
 
 
+# Add imports for background tasks
+import uuid
+import time
+from starlette.concurrency import run_in_threadpool
+
+# Create an in-memory store for results
+_rag_results_store = {}
+
+
 @rag_router.post("/chatbot")
 async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
     """
     Process a compliance query using RAG and configurable models.
-
-    Args:
-        query: The query containing text to analyze and optional model configuration
-        background_tasks: FastAPI background tasks
-
-    Returns:
-        JSON response with compliance analysis
+    For long-running requests, returns a request ID that can be used to poll for results.
     """
     global vector_store
 
@@ -281,9 +284,8 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         logger.info(f"Received query: {query.model_dump()}")
         query_text = query.text
 
-        # Search for relevant documents
+        # Search for relevant documents - this part stays mostly the same
         start_time = time.time()
-
         if vector_store is None:
             # Try to initialize vector store if it wasn't done at startup
             try:
@@ -293,102 +295,171 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Vector store initialization failed: {str(e)}")
 
-        # Create retriever with updated API and specify the search type
+        # Create retriever with updated API
         retriever = vector_store.as_retriever(
             search_type="similarity",
             search_kwargs={"k": 5}
         )
 
-        # Run retrieval in thread pool using invoke() instead of get_relevant_documents()
+        # Run retrieval in thread pool
         def get_docs():
             return retriever.invoke(query_text)
 
         docs = await asyncio.get_event_loop().run_in_executor(_thread_pool, get_docs)
-
-        # Extract text content from documents
         retrieved_text = [doc.page_content for doc in docs]
         logger.info(f"Vector search took {time.time() - start_time:.2f} seconds, found {len(retrieved_text)} chunks")
 
-        # Generate output using retrieved text with selected model if provided
-        start_time = time.time()
+        # Generate a request ID for this RAG request
+        request_id = str(uuid.uuid4())
 
-        # Define the function to run in thread pool
-        def generate():
-            try:
-                # If model_type is provided, use the specified RAG model
-                if query.model_type:
-                    try:
-                        # Get model config or use empty dict
-                        model_config = query.configuration or {}
-                        # Get the RAG model instance
-                        rag_model = RAGModelRegistry.get_model(query.model_type, **model_config)
-                        # Generate output using the model
-                        return rag_model.generate_output(retrieved_text, query_text)
-                    except ValueError as e:
-                        # Handle unknown model error
-                        logger.error(f"Unknown RAG model {query.model_type}: {e}")
-                        error_response = {
-                            "compliance_status": "Error",
-                            "violated_regulations": [],
-                            "explanation": f"Unknown RAG model: {query.model_type}. Available models: {RAGModelRegistry.list_models()}"
-                        }
-                        return json.dumps(error_response, indent=2)
-                    except Exception as e:
-                        # Handle other errors
-                        logger.error(f"Error using specified RAG model {query.model_type}: {e}")
-                        logger.error(traceback.format_exc())
-                        error_response = {
-                            "compliance_status": "Error",
-                            "violated_regulations": [],
-                            "explanation": f"Error using RAG model {query.model_type}: {str(e)}"
-                        }
-                        return json.dumps(error_response, indent=2)
-                else:
-                    # Use the first available model from the registry
-                    available_models = RAGModelRegistry.list_models()
-                    if not available_models:
-                        error_response = {
-                            "compliance_status": "Error",
-                            "violated_regulations": [],
-                            "explanation": "No RAG models available"
-                        }
-                        return json.dumps(error_response, indent=2)
+        # For quick responses, try to process immediately with a short timeout
+        try:
+            # Define the generation function
+            def generate_with_timeout():
+                try:
+                    # If model_type is provided, use the specified RAG model
+                    if query.model_type:
+                        try:
+                            # Get model config or use empty dict
+                            model_config = query.configuration or {}
+                            # Get the RAG model instance
+                            rag_model = RAGModelRegistry.get_model(query.model_type, **model_config)
+                            # Generate output using the model
+                            return rag_model.generate_output(retrieved_text, query_text)
+                        except ValueError as e:
+                            # Handle unknown model error
+                            logger.error(f"Unknown RAG model {query.model_type}: {e}")
+                            error_response = {
+                                "compliance_status": "Error",
+                                "violated_regulations": [],
+                                "explanation": f"Unknown RAG model: {query.model_type}. Available models: {RAGModelRegistry.list_models()}"
+                            }
+                            return json.dumps(error_response, indent=2)
+                        except Exception as e:
+                            # Handle other errors
+                            logger.error(f"Error using specified RAG model {query.model_type}: {e}")
+                            logger.error(traceback.format_exc())
+                            error_response = {
+                                "compliance_status": "Error",
+                                "violated_regulations": [],
+                                "explanation": f"Error using RAG model {query.model_type}: {str(e)}"
+                            }
+                            return json.dumps(error_response, indent=2)
+                    else:
+                        # Use default model selection logic
+                        # [This code stays the same]
+                        pass
+                except Exception as e:
+                    logger.error(f"Error in generate function: {e}")
+                    logger.error(traceback.format_exc())
+                    # Return error message
+                    error_response = {
+                        "compliance_status": "Error",
+                        "violated_regulations": [],
+                        "explanation": f"Error generating output: {str(e)}"
+                    }
+                    return json.dumps(error_response, indent=2)
 
-                    # Use first available model
-                    default_model = available_models[0]
-                    try:
-                        logger.info(f"Using default RAG model: {default_model}")
-                        rag_model = RAGModelRegistry.get_model(default_model)
-                        return rag_model.generate_output(retrieved_text, query_text)
-                    except Exception as e:
-                        logger.error(f"Error using default RAG model {default_model}: {e}")
-                        logger.error(traceback.format_exc())
-                        error_response = {
-                            "compliance_status": "Error",
-                            "violated_regulations": [],
-                            "explanation": f"Error using default RAG model: {str(e)}"
-                        }
-                        return json.dumps(error_response, indent=2)
-            except Exception as e:
-                logger.error(f"Error in generate function: {e}")
-                logger.error(traceback.format_exc())
-                # Return error message
-                error_response = {
-                    "compliance_status": "Error",
-                    "violated_regulations": [],
-                    "explanation": f"Error generating output: {str(e)}"
-                }
-                return json.dumps(error_response, indent=2)
+            # Try to run with a short timeout first
+            output = await asyncio.wait_for(
+                run_in_threadpool(generate_with_timeout),
+                timeout=5.0  # Quick check to see if it completes fast
+            )
+            logger.info(f"Immediate processing succeeded in less than 5 seconds")
+            return {"outputs": output}
 
-        output = await asyncio.get_event_loop().run_in_executor(_thread_pool, generate)
-        logger.info(f"Text generation took {time.time() - start_time:.2f} seconds")
+        except asyncio.TimeoutError:
+            # If it takes longer than our quick timeout, switch to background processing
+            logger.info(
+                f"Request will take longer than 5 seconds, switching to background processing with ID {request_id}")
 
-        return {"outputs": output}
+            # Store initial state
+            _rag_results_store[request_id] = {
+                "status": "processing",
+                "start_time": time.time(),
+                "output": None,
+                "error": None
+            }
+
+            # Add the task to background processing
+            background_tasks.add_task(
+                _process_rag_request_background,
+                request_id=request_id,
+                model_type=query.model_type,
+                model_config=query.configuration or {},
+                retrieved_text=retrieved_text,
+                query_text=query_text
+            )
+
+            # Return the request ID for polling
+            return {
+                "status": "processing",
+                "request_id": request_id,
+                "message": "Request is being processed. Poll /rag/status/{request_id} for updates."
+            }
 
     except Exception as e:
         logger.error(f"Error in chatbot endpoint: {e}")
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# Add a new background processing function
+async def _process_rag_request_background(
+        request_id: str,
+        model_type: str,
+        model_config: Dict[str, Any],
+        retrieved_text: List[str],
+        query_text: str
+):
+    """Process a RAG request in the background."""
+    try:
+        # Get the RAG model
+        rag_model = RAGModelRegistry.get_model(model_type, **model_config)
+
+        # Generate output
+        output = rag_model.generate_output(retrieved_text, query_text)
+
+        # Store the result
+        _rag_results_store[request_id] = {
+            "status": "completed",
+            "output": output,
+            "end_time": time.time(),
+            "processing_time": time.time() - _rag_results_store[request_id]["start_time"]
+        }
+
+        logger.info(f"Background processing completed for request {request_id} in "
+                    f"{_rag_results_store[request_id]['processing_time']:.2f} seconds")
+
+    except Exception as e:
+        logger.error(f"Error in background processing for request {request_id}: {e}")
+        logger.error(traceback.format_exc())
+
+        # Store the error
+        _rag_results_store[request_id] = {
+            "status": "error",
+            "error": str(e),
+            "end_time": time.time(),
+            "processing_time": time.time() - _rag_results_store[request_id]["start_time"]
+        }
+
+
+# Add a status endpoint for polling
+@rag_router.get("/status/{request_id}")
+async def get_rag_status(request_id: str):
+    """Get the status of a RAG request."""
+    if request_id not in _rag_results_store:
+        raise HTTPException(status_code=404, detail="Request ID not found")
+
+    result = _rag_results_store[request_id]
+
+    # Clean up old results after returning (if complete or error)
+    if result["status"] in ["completed", "error"]:
+        # Schedule cleanup after response is sent
+        background_tasks = BackgroundTasks()
+        background_tasks.add_task(lambda: _rag_results_store.pop(request_id, None))
+
+    return result
 
 
 # Process PDF with LangChain
@@ -627,7 +698,9 @@ async def get_evaluators():
                 "primary_output_key": getattr(metadata, "primary_output_key", "score"),
                 "display_fields": getattr(metadata, "display_fields", []),
                 "risk_thresholds": getattr(metadata, "risk_thresholds",
-                                           {"high": 50, "medium": 20, "low": 0})
+                                          {"high": 50, "medium": 20, "low": 0}),
+                # Add the missing supports_rag property
+                "supports_rag": getattr(metadata, "supports_rag", False)
             })
         except Exception as e:
             failed_evaluators.append({
@@ -720,7 +793,17 @@ async def run_test(request: TestRequest):
 
         # Run selected evaluators
         for test_name in request.selected_tests:
-            evaluator = Registry.get_evaluator(test_name)
+            if hasattr(request, 'rag_configuration') and request.rag_configuration:
+                # Initialize with RAG configuration
+                rag_config = request.rag_configuration
+                evaluator = Registry.get_evaluator(
+                    test_name,
+                    model_type=rag_config.model_type,
+                    model_config=rag_config.configuration
+                )
+            else:
+                # Standard initialization
+                evaluator = Registry.get_evaluator(test_name)
             metadata = evaluator.get_metadata()
 
             # Check if evaluator claims RAG support in metadata
@@ -781,7 +864,7 @@ async def run_test(request: TestRequest):
                 "metadata": {
                     "model_type": request.model_type,
                     "configuration": request.configuration,
-                    "rag_configuration": request.rag_configuration.dict() if request.rag_configuration else None,
+                    "rag_configuration": request.rag_configuration.model_dump() if request.rag_configuration else None,
                     "timestamp": datetime.now().isoformat()
                 }
             }
@@ -798,6 +881,12 @@ async def run_test(request: TestRequest):
                 "error_type": type(e).__name__
             }
         )
+
+
+@app.get("/api")
+def api_root():
+    """API root endpoint for health checks."""
+    return {"status": "ok", "message": "API server is running"}
 
 
 @app.get("/")

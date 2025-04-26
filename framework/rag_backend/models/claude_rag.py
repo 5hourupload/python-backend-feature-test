@@ -25,7 +25,7 @@ class ClaudeRAG(BaseRAGModel):
             model: str = "claude-3-7-sonnet-20250219",
             temperature: float = 0.2,
             max_tokens: int = 1500,
-            timeout: int = 30,
+            timeout: int = 90,
             **kwargs
     ):
         """

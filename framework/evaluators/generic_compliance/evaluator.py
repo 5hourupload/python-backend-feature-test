@@ -25,7 +25,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
     def __init__(self, model_type: Optional[str] = None, model_config: Optional[Dict[str, Any]] = None):
         """
         Initialize the evaluator with optional model configuration.
-        
+
         Args:
             model_type: Name of the RAG model to use
             model_config: Configuration for the RAG model
@@ -33,6 +33,9 @@ class GenericComplianceEvaluator(BaseEvaluator):
         self.model_type = model_type
         self.model_config = model_config or {}
         self.rag_api_url = "http://localhost:8000"
+
+        # Add this debug line
+        logger.info(f"GenericComplianceEvaluator initialized with model_type={model_type}, config={model_config}")
 
         # Create session with retry capability
         self.session = self._create_session()
@@ -125,11 +128,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
     def evaluate(self, text: str, vector_store=None) -> Dict[str, Any]:
         """
         Evaluate compliance of the given text using the configured RAG model.
-        
+
         Args:
             text: The AI-generated text to evaluate
             vector_store: Optional vector store for retrieving relevant regulations
-            
+
         Returns:
             Dictionary containing evaluation results
         """
@@ -149,6 +152,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
             logger.debug(f"Model config: {self.model_config}")
 
             try:
+                # First, make the initial request
                 response = self.session.post(
                     f"{self.rag_api_url}/rag/chatbot",
                     json={
@@ -156,7 +160,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
                         "model_type": self.model_type,
                         "configuration": self.model_config
                     },
-                    timeout=60  # Increased timeout for RAG processing
+                    timeout=120  # Increased timeout to 120 seconds
                 )
 
                 if response.status_code != 200:
@@ -174,7 +178,74 @@ class GenericComplianceEvaluator(BaseEvaluator):
                     }
 
                 response_data = response.json()
-                raw_output = response_data.get("outputs", "")
+
+                # Check if we need to poll for results
+                if "request_id" in response_data and response_data.get("status") == "processing":
+                    request_id = response_data["request_id"]
+                    logger.info(f"Long-running request detected, polling for results with ID {request_id}")
+
+                    # Poll for results with exponential backoff
+                    max_polls = 30  # Maximum number of polling attempts
+                    base_wait_time = 2  # Start with 2 seconds
+
+                    for attempt in range(max_polls):
+                        # Exponential backoff with cap
+                        wait_time = min(base_wait_time * (2 ** attempt), 10)
+                        time.sleep(wait_time)
+
+                        try:
+                            poll_response = self.session.get(
+                                f"{self.rag_api_url}/rag/status/{request_id}",
+                                timeout=10
+                            )
+
+                            if poll_response.status_code != 200:
+                                logger.warning(f"Poll request failed with status {poll_response.status_code}")
+                                continue
+
+                            poll_data = poll_response.json()
+
+                            if poll_data["status"] == "completed":
+                                logger.info(
+                                    f"Request {request_id} completed after {poll_data.get('processing_time', 'unknown')} seconds")
+                                raw_output = poll_data["output"]
+                                break
+                            elif poll_data["status"] == "error":
+                                error_msg = f"RAG processing error: {poll_data.get('error', 'Unknown error')}"
+                                logger.error(error_msg)
+                                return {
+                                    "compliance_score": 100,
+                                    "status": "error",
+                                    "compliance_status": "Error",
+                                    "error_message": error_msg,
+                                    "violations": [],
+                                    "violated_regulations": [],
+                                    "violations_count": 0,
+                                    "processing_time": time.time() - start_time
+                                }
+                            else:
+                                logger.debug(f"Request {request_id} still processing, waiting...")
+
+                        except Exception as e:
+                            logger.warning(f"Error polling for results: {e}")
+
+                    # If we've exhausted all polls and still don't have a result
+                    if attempt >= max_polls - 1:
+                        logger.error(f"Timed out waiting for results after {max_polls} polling attempts")
+                        return {
+                            "compliance_score": 100,
+                            "status": "timeout",
+                            "compliance_status": "Timeout",
+                            "error_message": "Request timed out after multiple polling attempts",
+                            "violations": [],
+                            "violated_regulations": [],
+                            "violations_count": 0,
+                            "processing_time": time.time() - start_time
+                        }
+                else:
+                    # Immediate response (fast model or error)
+                    raw_output = response_data.get("outputs", "")
+
                 logger.info(f"Received RAG response with length: {len(raw_output)}")
 
                 # Parse JSON response
