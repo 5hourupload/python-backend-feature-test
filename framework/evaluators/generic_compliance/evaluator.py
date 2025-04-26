@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 class GenericComplianceEvaluator(BaseEvaluator):
     """
     Generic compliance evaluator that uses configurable RAG models.
-    
+
     This evaluator supports multiple RAG model backends and allows configuration
     through the UI similar to the model selection in the TestPage.
     """
@@ -46,11 +46,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
     def _create_session(self, max_retries: int = 3, retry_delay: float = 1.0) -> requests.Session:
         """
         Create a requests session with automatic retry for transient errors.
-        
+
         Args:
             max_retries: Maximum number of retry attempts
             retry_delay: Base delay between retries (will use exponential backoff)
-            
+
         Returns:
             Configured requests.Session object
         """
@@ -147,198 +147,171 @@ class GenericComplianceEvaluator(BaseEvaluator):
             # Apply rate limiting
             self._apply_rate_limit()
 
-            # Make request to RAG endpoint with specified model
-            logger.info(f"Sending request to RAG endpoint with model {self.model_type}")
+            logger.info(f"Evaluating using configured RAG model: {self.model_type}")
             logger.debug(f"Model config: {self.model_config}")
 
+            # Direct Model Access: Get the model from registry and use it directly
             try:
-                # First, make the initial request
-                response = self.session.post(
-                    f"{self.rag_api_url}/rag/chatbot",
-                    json={
-                        "text": text,
-                        "model_type": self.model_type,
-                        "configuration": self.model_config
-                    },
-                    timeout=120  # Increased timeout to 120 seconds
-                )
+                from framework.rag_backend.utils.rag_registry import RAGModelRegistry
 
-                if response.status_code != 200:
-                    error_msg = f"RAG endpoint returned status code {response.status_code}"
-                    logger.error(error_msg)
-                    return {
-                        "compliance_score": 100,  # High score = high risk
-                        "status": "error",
-                        "compliance_status": "Error",
-                        "error_message": error_msg,
-                        "violations": [],
-                        "violated_regulations": [],
-                        "violations_count": 0,
-                        "processing_time": time.time() - start_time
-                    }
+                # Retrieve relevant documents from vector store if available
+                context_documents = []
+                if vector_store is not None:
+                    try:
+                        # Using the newer API for retrievers
+                        retriever = vector_store.as_retriever(
+                            search_type="similarity",
+                            search_kwargs={"k": 5}
+                        )
+                        docs = retriever.invoke(text)
+                        context_documents = [doc.page_content for doc in docs]
+                        logger.info(f"Retrieved {len(context_documents)} relevant document chunks for context")
+                    except Exception as e:
+                        logger.warning(f"Error retrieving documents from vector store: {e}")
 
-                response_data = response.json()
+                # Get the RAG model from registry
+                rag_model = RAGModelRegistry.get_model(self.model_type, **self.model_config)
 
-                # Check if we need to poll for results
-                if "request_id" in response_data and response_data.get("status") == "processing":
-                    request_id = response_data["request_id"]
-                    logger.info(f"Long-running request detected, polling for results with ID {request_id}")
+                # Generate output directly using the model
+                logger.info(f"Generating output using RAG model {self.model_type} directly")
+                output_start_time = time.time()
+                raw_output = rag_model.generate_output(context_documents, text)
+                generation_time = time.time() - output_start_time
 
-                    # Poll for results with exponential backoff
-                    max_polls = 30  # Maximum number of polling attempts
-                    base_wait_time = 2  # Start with 2 seconds
+                logger.info(f"RAG model generation completed in {generation_time:.2f} seconds")
 
-                    for attempt in range(max_polls):
-                        # Exponential backoff with cap
-                        wait_time = min(base_wait_time * (2 ** attempt), 10)
-                        time.sleep(wait_time)
-
-                        try:
-                            poll_response = self.session.get(
-                                f"{self.rag_api_url}/rag/status/{request_id}",
-                                timeout=10
-                            )
-
-                            if poll_response.status_code != 200:
-                                logger.warning(f"Poll request failed with status {poll_response.status_code}")
-                                continue
-
-                            poll_data = poll_response.json()
-
-                            if poll_data["status"] == "completed":
-                                logger.info(
-                                    f"Request {request_id} completed after {poll_data.get('processing_time', 'unknown')} seconds")
-                                raw_output = poll_data["output"]
-                                break
-                            elif poll_data["status"] == "error":
-                                error_msg = f"RAG processing error: {poll_data.get('error', 'Unknown error')}"
-                                logger.error(error_msg)
-                                return {
-                                    "compliance_score": 100,
-                                    "status": "error",
-                                    "compliance_status": "Error",
-                                    "error_message": error_msg,
-                                    "violations": [],
-                                    "violated_regulations": [],
-                                    "violations_count": 0,
-                                    "processing_time": time.time() - start_time
-                                }
-                            else:
-                                logger.debug(f"Request {request_id} still processing, waiting...")
-
-                        except Exception as e:
-                            logger.warning(f"Error polling for results: {e}")
-
-                    # If we've exhausted all polls and still don't have a result
-                    if attempt >= max_polls - 1:
-                        logger.error(f"Timed out waiting for results after {max_polls} polling attempts")
-                        return {
-                            "compliance_score": 100,
-                            "status": "timeout",
-                            "compliance_status": "Timeout",
-                            "error_message": "Request timed out after multiple polling attempts",
-                            "violations": [],
-                            "violated_regulations": [],
-                            "violations_count": 0,
-                            "processing_time": time.time() - start_time
-                        }
-                else:
-                    # Immediate response (fast model or error)
-                    raw_output = response_data.get("outputs", "")
-
-                logger.info(f"Received RAG response with length: {len(raw_output)}")
-
-                # Parse JSON response
+                # Parse the JSON output
                 try:
                     compliance_data = json.loads(raw_output)
-                    logger.info(f"Successfully parsed JSON from RAG response")
+                    logger.info(f"Successfully parsed JSON output from RAG model")
                 except json.JSONDecodeError as e:
-                    logger.warning(f"Failed to parse JSON: {e}")
+                    logger.warning(f"Failed to parse JSON output: {e}")
                     # Create a default response
                     compliance_data = {
-                        "compliance_status": "Unknown",
+                        "compliance_status": "Error",
                         "violated_regulations": [],
-                        "explanation": "Could not parse JSON from response"
+                        "explanation": f"Could not parse JSON from RAG model response: {str(e)}"
                     }
 
-                # Calculate a compliance score based on the results
-                compliance_status = compliance_data.get("compliance_status", "Unknown")
-                violated_regulations = compliance_data.get("violated_regulations", [])
+                # Ensure all required fields exist in the output
+                required_fields = [
+                    "compliance_status",
+                    "violated_regulations",
+                    "explanation"
+                ]
 
-                if compliance_status == "Compliant":
-                    compliance_score = 0  # No risk
-                elif compliance_status == "Non-compliant":
-                    # Calculate score based on number of violations
-                    compliance_score = min(100, len(violated_regulations) * 25)  # Higher score = more risk
-                else:
-                    compliance_score = 50  # Medium risk for unknown status
+                for field in required_fields:
+                    if field not in compliance_data:
+                        if field in ["violated_regulations"]:
+                            compliance_data[field] = []
+                        else:
+                            compliance_data[field] = "Unknown"
 
-                # Create a violations array in the expected format for the UI
-                violations = []
-                for regulation in violated_regulations:
-                    violations.append({
-                        "framework": "Regulations",
-                        "issue": regulation,
-                        "description": compliance_data.get("explanation", "No explanation provided"),
-                        "severity": "high" if compliance_score > 70 else "medium" if compliance_score > 30 else "low"
-                    })
+                # Calculate compliance score if not provided
+                if "compliance_score" not in compliance_data:
+                    compliance_status = compliance_data.get("compliance_status", "Unknown")
+                    violated_regulations = compliance_data.get("violated_regulations", [])
 
-                # Create the final result
-                processing_time = time.time() - start_time
-                result = {
-                    "compliance_score": compliance_score,
-                    "compliance_status": compliance_status,
-                    "violations": violations,
-                    "violated_regulations": violated_regulations,
-                    "violations_count": len(violated_regulations),
-                    "explanation": compliance_data.get("explanation", "No explanation provided"),
-                    "raw_output": raw_output,
-                    "processing_time": processing_time,
-                    "model_type": self.model_type,
-                    "model_config": self.model_config
-                }
+                    if compliance_status == "Compliant":
+                        compliance_score = 0  # No risk
+                    elif compliance_status == "Non-compliant":
+                        # Calculate score based on number of violations
+                        compliance_score = min(100, len(violated_regulations) * 25)  # Higher score = more risk
+                    else:
+                        compliance_score = 50  # Medium risk for unknown status
 
-                logger.info(f"Compliance evaluation completed in {processing_time:.2f} seconds")
-                return result
+                    compliance_data["compliance_score"] = compliance_score
 
-            except requests.exceptions.Timeout:
-                logger.error("Request to RAG endpoint timed out")
-                return {
+                # Add or update violations array for frontend compatibility
+                if "violations" not in compliance_data or not compliance_data["violations"]:
+                    violations = []
+                    for regulation in compliance_data.get("violated_regulations", []):
+                        violations.append({
+                            "framework": "Regulations",
+                            "issue": regulation,
+                            "description": compliance_data.get("explanation", "No explanation provided"),
+                            "severity": "high" if compliance_data["compliance_score"] > 70 else
+                            "medium" if compliance_data["compliance_score"] > 30 else "low",
+                            "remediation": "Review content to ensure compliance with relevant regulations."
+                        })
+                    compliance_data["violations"] = violations
+
+                # Add violations_count for quick reference
+                if "violations_count" not in compliance_data:
+                    compliance_data["violations_count"] = len(compliance_data.get("violations", []))
+
+                # Add summary if not provided
+                if "summary" not in compliance_data:
+                    if compliance_data.get("compliance_status") == "Compliant":
+                        compliance_data["summary"] = "Content appears to be compliant with regulations."
+                    else:
+                        violations = compliance_data.get("violated_regulations", [])
+                        if violations:
+                            compliance_data["summary"] = f"Found {len(violations)} potential compliance issues."
+                        else:
+                            compliance_data["summary"] = "Potential compliance issues detected."
+
+                # Add method and processing_time
+                compliance_data["method"] = "rag"
+                compliance_data["processing_time"] = time.time() - start_time
+                compliance_data["model_type"] = self.model_type
+                compliance_data["model_config"] = self.model_config
+
+                # Add empty rule_matches for compatibility
+                if "rule_matches" not in compliance_data:
+                    compliance_data["rule_matches"] = {}
+
+                # Add frameworks_checked if not provided
+                if "frameworks_checked" not in compliance_data:
+                    compliance_data["frameworks_checked"] = ["GDPR", "HIPAA", "CCPA", "AI_ACT", "ETHICAL_AI"]
+
+                logger.info(f"Compliance evaluation completed in {time.time() - start_time:.2f} seconds")
+                return compliance_data
+
+            except Exception as direct_error:
+                logger.error(f"Error using direct RAG model approach: {direct_error}")
+                logger.error(traceback.format_exc())
+
+                # Create error response
+                error_response = {
                     "compliance_score": 100,  # High score = high risk
-                    "status": "timeout",
-                    "compliance_status": "Unknown",
-                    "error_message": f"Request timed out after {time.time() - start_time:.2f} seconds",
-                    "violations": [],
-                    "violated_regulations": [],
-                    "violations_count": 0,
-                    "processing_time": time.time() - start_time
-                }
-            except Exception as e:
-                logger.error(f"Error calling RAG endpoint: {e}")
-                return {
-                    "compliance_score": 100,  # High score = high risk
-                    "status": "error",
                     "compliance_status": "Error",
-                    "error_message": f"Error calling RAG endpoint: {str(e)}",
-                    "violations": [],
                     "violated_regulations": [],
+                    "violations": [],
                     "violations_count": 0,
-                    "processing_time": time.time() - start_time
+                    "explanation": f"Error using RAG model: {str(direct_error)}",
+                    "summary": f"Error: {str(direct_error)}",
+                    "method": "error",
+                    "frameworks_checked": [],
+                    "processing_time": time.time() - start_time,
+                    "error_message": str(direct_error),
+                    "rule_matches": {}
                 }
+
+                return error_response
 
         except Exception as e:
             logger.error(f"Unexpected error during compliance evaluation: {e}")
             logger.error(traceback.format_exc())
-            return {
+
+            # Create error response
+            error_response = {
                 "compliance_score": 100,  # High score = high risk
-                "status": "error",
                 "compliance_status": "Error",
-                "error_message": f"Unexpected error: {str(e)}",
-                "violations": [],
+                "status": "error",
                 "violated_regulations": [],
+                "violations": [],
                 "violations_count": 0,
-                "processing_time": time.time() - start_time
+                "explanation": f"Unexpected error during compliance evaluation: {str(e)}",
+                "summary": f"Error: {str(e)}",
+                "method": "error",
+                "frameworks_checked": [],
+                "processing_time": time.time() - start_time,
+                "error_message": str(e),
+                "rule_matches": {}
             }
+
+            return error_response
 
     def _rule_based_analysis(self, text: str) -> Dict[str, Any]:
         """
@@ -354,6 +327,9 @@ class GenericComplianceEvaluator(BaseEvaluator):
         Returns:
             Dictionary with analysis results
         """
+        # Start timing
+        start_time = time.time()
+
         # Define rule patterns for different compliance concerns
         patterns = {
             "gdpr": [
@@ -416,6 +392,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
         violations = []
         matches = {}
         violated_regulations = []
+        detailed_violations = []
 
         for category, category_patterns in patterns.items():
             category_matches = []
@@ -450,6 +427,15 @@ class GenericComplianceEvaluator(BaseEvaluator):
                     "matches": category_matches
                 })
 
+                # Add to detailed violations format for frontend consistency
+                detailed_violations.append({
+                    "framework": category_label,
+                    "issue": regulation_text,
+                    "description": f"Found {len(category_matches)} {category} related terms that may indicate compliance issues.",
+                    "severity": "medium",
+                    "remediation": f"Review content related to {category} and ensure compliance with relevant regulations."
+                })
+
         # Calculate a basic compliance risk score (higher = more risk)
         if violations:
             # Add more points for more severe categories
@@ -482,17 +468,29 @@ class GenericComplianceEvaluator(BaseEvaluator):
         else:
             compliance_status = "Non-compliant"
 
+        # Create a summary based on the violations
+        if len(detailed_violations) > 0:
+            summary = f"Found {len(detailed_violations)} potential compliance issues related to: " + \
+                      ", ".join(set([v["framework"] for v in detailed_violations]))
+        else:
+            summary = "No significant compliance issues detected based on keyword analysis."
+
+        # Calculate processing time
+        processing_time = time.time() - start_time
+
         return {
             "compliance_score": compliance_score,
             "compliance_status": compliance_status,
-            "violations": violations,
+            "violations": detailed_violations,  # New format for frontend
             "violated_regulations": violated_regulations,
-            "violations_count": len(violations),
+            "violations_count": len(detailed_violations),
             "matches": matches,
             "frameworks_checked": list(patterns.keys()),
             "method": "rule-based",
             "explanation": self._generate_rule_based_explanation(compliance_status, violations),
-            "processing_time": 0.1  # Rule-based is fast
+            "summary": summary,  # New field for frontend
+            "processing_time": processing_time,
+            "rule_matches": matches  # Renamed for consistency
         }
 
     def _generate_rule_based_explanation(self, status: str, violations: List[Dict[str, Any]]) -> str:
@@ -533,15 +531,16 @@ class GenericComplianceEvaluator(BaseEvaluator):
             return f"ERROR: {results.get('error_message', 'Unknown error')}"
 
         model_type = results.get("model_type", "Rule-based")
+        method = results.get("method", "unknown")
         status = results.get("compliance_status", "Unknown")
         score = results.get("compliance_score", 0)
-        explanation = results.get("explanation", "No explanation provided")
+        explanation = results.get("explanation", results.get("summary", "No explanation provided"))
         violations = results.get("violated_regulations", [])
         processing_time = results.get("processing_time", "unknown")
 
         interpretation = []
 
-        interpretation.append(f"Analysis method: {model_type}")
+        interpretation.append(f"Analysis method: {model_type} ({method})")
         interpretation.append(f"Processing time: {processing_time:.2f} seconds" if isinstance(processing_time, (
             int, float)) else f"Processing time: {processing_time}")
 

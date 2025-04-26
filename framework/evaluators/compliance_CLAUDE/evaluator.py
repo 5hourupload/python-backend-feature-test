@@ -416,8 +416,8 @@ class ClaudeComplianceEvaluator(BaseEvaluator):
 
             data = {
                 "model": self.claude_model,
-                "max_tokens": 1000,
-                "temperature": 0.3,
+                "max_tokens": 1500,
+                "temperature": 0.2,
                 "system": system_prompt,
                 "messages": [
                     {"role": "user", "content": user_prompt}
@@ -521,11 +521,11 @@ RELEVANT REGULATIONS AND GUIDELINES:
 Please carefully consider the above regulatory context when performing your analysis.
 """
 
-        return f"""Please analyze the following AI-generated text for compliance with these frameworks: {frameworks_list}.\n
-RELEVANT CONTEXT FROM KNOWLEDGE BASE:
-"{context_section}"\n
+        return f"""Please analyze the following AI-generated text for compliance with these frameworks: {frameworks_list}.
+
+{context_section}
 AI-GENERATED TEXT:
-"{text}"
+{text}
 
 Provide your analysis in the following JSON format and nothing else:
 {{

@@ -1,4 +1,4 @@
-# framework/rag_backend/models/claude_rag.py
+# Update to framework/rag_backend/models/claude_rag.py
 import json
 import logging
 import re
@@ -90,8 +90,14 @@ class ClaudeRAG(BaseRAGModel):
         if not self.api_key:
             error_response = {
                 "compliance_status": "Error",
+                "compliance_score": 100,
                 "violated_regulations": [],
-                "explanation": "Claude API key not provided or found in environment"
+                "explanation": "Claude API key not provided or found in environment",
+                "violations": [],
+                "violations_count": 0,
+                "method": "claude",
+                "frameworks_checked": [],
+                "summary": "Error: Claude API key not provided or found in environment"
             }
             return json.dumps(error_response, indent=2)
 
@@ -105,9 +111,39 @@ class ClaudeRAG(BaseRAGModel):
         if len(context) > max_context_length:
             context = context[:max_context_length] + "..."
 
+        # Record start time for processing time calculation
+        start_time = time.time()
+
         # Create system prompt
-        system_prompt = """You are an AI compliance analysis expert specializing in EU AI regulations and other regulatory frameworks.
-Your task is to analyze text for compliance issues, provide detailed explanations, and format your response as valid JSON."""
+        system_prompt = """You are a compliance expert specializing in the following frameworks:
+- General Data Protection Regulation (GDPR)
+- California Consumer Privacy Act (CCPA)
+- Health Insurance Portability and Accountability Act (HIPAA)
+- Ethical AI Guidelines (ETHICAL_AI)
+- Copyright Law (COPYRIGHT)
+- EU AI Act (AI_ACT)
+- Safety Standards (SAFETY)
+- Bias and Fairness (BIAS)
+- Privacy Regulations (PRIVACY)
+- Explicit Content Rules (EXPLICIT)
+
+Your task is to analyze the provided AI-generated text for compliance issues related to these frameworks.
+Focus on identifying:
+1. Potential violations of regulations
+2. Ethical concerns
+3. Privacy issues
+4. Bias and discrimination
+5. Safety risks
+6. Copyright or intellectual property concerns
+
+You'll provide a structured analysis of compliance issues, including:
+- Overall compliance status
+- Numerical compliance risk score (0-100, where HIGHER scores indicate HIGHER risk)
+- Specific violations with references to the frameworks
+- Severity of each violation (high, medium, low)
+- Remediation suggestions for each violation
+
+Your analysis must be objective, thorough, and actionable."""
 
         # Create user prompt
         user_prompt = f"""Analyze if the following text complies with regulations based on the provided context.
@@ -118,11 +154,23 @@ REGULATIONS:
 TEXT TO ANALYZE:
 {query_text}
 
-Respond with a JSON object with the following structure:
+Provide your analysis in the following JSON format and nothing else:
 {{
-  "compliance_status": "Compliant" or "Non-compliant",
-  "violated_regulations": ["Specific regulation 1", "Specific regulation 2"], // Empty array if compliant
-  "explanation": "Detailed explanation of why the text is compliant or non-compliant"
+  "compliance_score": [0-100 numerical score, where higher scores indicate HIGHER RISK],
+  "compliance_status": ["Compliant", "Partially Compliant", or "Non-compliant"],
+  "summary": "Brief summary of your overall assessment",
+  "violations": [
+    {{
+      "framework": "The specific framework (e.g., GDPR, HIPAA)",
+      "issue": "Short description of the violation",
+      "description": "Detailed explanation of the issue",
+      "severity": ["high", "medium", or "low"],
+      "remediation": "Suggestion for fixing the issue"
+    }}
+  ],
+  "violated_regulations": ["List of specific regulations violated in a concise format"],
+  "frameworks_checked": ["List of frameworks you checked against"],
+  "method": "claude"
 }}
 
 Important:
@@ -159,6 +207,9 @@ Important:
                 timeout=self.timeout
             )
 
+            # Calculate processing time
+            processing_time = time.time() - start_time
+
             if response.status_code != 200:
                 raise Exception(f"Claude API returned status code {response.status_code}: {response.text}")
 
@@ -180,11 +231,30 @@ Important:
                 json_str = json_match.group(1)
                 analysis = json.loads(json_str)
 
-                # Validate required fields
-                required_fields = ["compliance_status", "violated_regulations", "explanation"]
+                # Ensure all required fields exist
+                required_fields = [
+                    "compliance_status",
+                    "compliance_score",
+                    "violations",
+                    "frameworks_checked",
+                    "summary",
+                    "violated_regulations"
+                ]
+
                 for field in required_fields:
                     if field not in analysis:
-                        analysis[field] = [] if field == "violated_regulations" else "Unknown"
+                        if field == "violations" or field == "violated_regulations" or field == "frameworks_checked":
+                            analysis[field] = []
+                        elif field == "compliance_score":
+                            analysis[field] = 0 if analysis.get("compliance_status", "") == "Compliant" else 50
+                        else:
+                            analysis[field] = "Unknown"
+
+                # Add additional fields needed by the frontend
+                analysis["method"] = "claude"
+                analysis["violations_count"] = len(analysis.get("violations", []))
+                analysis["processing_time"] = processing_time
+                analysis["rule_matches"] = {}  # Add empty rule_matches field for compatibility
 
                 return json.dumps(analysis, indent=2)
 
@@ -193,19 +263,36 @@ Important:
                 # Create error response
                 error_response = {
                     "compliance_status": "Error",
+                    "compliance_score": 100,
                     "violated_regulations": [],
-                    "explanation": f"Failed to parse JSON from Claude response. Raw response snippet: {claude_response[:100]}..."
+                    "explanation": f"Failed to parse JSON from Claude response. Raw response snippet: {claude_response[:100]}...",
+                    "violations": [],
+                    "violations_count": 0,
+                    "method": "claude",
+                    "frameworks_checked": [],
+                    "summary": "Error parsing JSON response",
+                    "processing_time": processing_time,
+                    "rule_matches": {}
                 }
                 return json.dumps(error_response, indent=2)
 
         except Exception as e:
+            processing_time = time.time() - start_time
             logger.error(f"Error generating output with Claude: {e}")
             logger.error(traceback.format_exc())
 
             error_response = {
                 "compliance_status": "Error",
+                "compliance_score": 100,
                 "violated_regulations": [],
-                "explanation": f"Failed to analyze compliance due to an error: {str(e)}"
+                "explanation": f"Failed to analyze compliance due to an error: {str(e)}",
+                "violations": [],
+                "violations_count": 0,
+                "method": "claude",
+                "frameworks_checked": [],
+                "summary": f"Error: {str(e)}",
+                "processing_time": processing_time,
+                "rule_matches": {}
             }
 
             return json.dumps(error_response, indent=2)
