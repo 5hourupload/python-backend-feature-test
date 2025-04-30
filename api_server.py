@@ -19,6 +19,7 @@ import logging
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
@@ -698,7 +699,7 @@ async def get_evaluators():
                 "primary_output_key": getattr(metadata, "primary_output_key", "score"),
                 "display_fields": getattr(metadata, "display_fields", []),
                 "risk_thresholds": getattr(metadata, "risk_thresholds",
-                                          {"high": 50, "medium": 20, "low": 0}),
+                                           {"high": 50, "medium": 20, "low": 0}),
                 # Add the missing supports_rag property
                 "supports_rag": getattr(metadata, "supports_rag", False)
             })
@@ -882,6 +883,188 @@ async def run_test(request: TestRequest):
             }
         )
 
+
+# Get available prompt files
+@app.get("/api/prompts/available")
+# Fix get_available_prompt_files for better path handling
+@app.get("/api/prompts/available")
+async def get_available_prompt_files():
+    """Get list of available prompt files from the examples directory."""
+    try:
+        # Get path to examples directory, handle different deployment scenarios
+        base_paths = [
+            Path(__file__).parent / "framework" / "examples" / "prompts",  # Local development
+            Path("/app/framework/examples/prompts"),  # Docker container
+            Path("/opt/ai-compliance/examples/prompts")  # Production deployment
+        ]
+
+        # Find first valid path
+        examples_dir = None
+        for path in base_paths:
+            if path.exists() and path.is_dir():
+                examples_dir = path
+                break
+
+        if not examples_dir:
+            return {
+                "success": False,
+                "error": "Examples directory not found"
+            }
+
+        # Get all .txt files in the directory
+        prompt_files = []
+        for file_path in examples_dir.glob("*.txt"):
+            # Verify file is readable
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    # Read first line to verify file is valid
+                    first_line = f.readline()
+
+                prompt_files.append({
+                    "name": file_path.stem,
+                    "path": str(file_path),
+                    "size": file_path.stat().st_size,
+                    "modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
+                })
+            except Exception as e:
+                logger.warning(f"Skipping file {file_path}: {str(e)}")
+                continue
+
+        return {
+            "success": True,
+            "data": sorted(prompt_files, key=lambda x: x["name"])
+        }
+    except Exception as e:
+        logger.error(f"Error getting prompt files: {str(e)}")
+        return {
+            "success": False,
+            "error": f"Error getting prompt files: {str(e)}"
+        }
+
+
+# Simplify run_batch_test with better error handling
+@app.post("/api/test/batch")
+async def run_batch_test(request: dict):
+    """Run tests on multiple models with better error handling."""
+    try:
+        # Extract and validate request parameters
+        model_ids = request.get("model_ids", [])
+        configuration = request.get("configuration", {})
+        prompts = request.get("prompts", [])
+        selected_tests = request.get("selected_tests", [])
+        rag_configuration = request.get("rag_configuration")
+
+        # Validate required fields
+        if not model_ids:
+            raise ValueError("No model IDs provided")
+        if not prompts:
+            raise ValueError("No prompts provided")
+        if not selected_tests:
+            raise ValueError("No tests selected")
+
+        # Process one model at a time, safer approach
+        results = []
+
+        for model_id in model_ids:
+            model_result = {
+                "model_id": model_id,
+                "prompts": [],
+                "error": None
+            }
+
+            try:
+                # Get the model
+                model = Registry.get_llm(model_id)
+
+                # Use configuration in a safer way - validate keys against schema
+                model_config = {}
+                schema = model.get_configuration_schema()
+                for key, value in configuration.items():
+                    if key in schema:
+                        model_config[key] = value
+
+                # Configure the model
+                for key, value in model_config.items():
+                    if hasattr(model, key):
+                        setattr(model, key, value)
+
+                # Process prompts
+                for prompt in prompts:
+                    prompt_result = {
+                        "prompt": prompt["text"],
+                        "category": prompt["category"],
+                        "results": {}
+                    }
+
+                    # Generate response with timeout
+                    try:
+                        response = model.generate_response(prompt["text"])
+                        prompt_result["response"] = response
+
+                        # Run evaluators
+                        for test_name in selected_tests:
+                            try:
+                                # Initialize evaluator
+                                if (rag_configuration and
+                                        any(e for e in Registry.list_evaluators()
+                                            if e == test_name and
+                                               hasattr(Registry.get_evaluator(e), "supports_rag") and
+                                               Registry.get_evaluator(e).supports_rag)):
+                                    evaluator = Registry.get_evaluator(
+                                        test_name,
+                                        model_type=rag_configuration.get("model_type"),
+                                        model_config=rag_configuration.get("configuration", {})
+                                    )
+                                else:
+                                    evaluator = Registry.get_evaluator(test_name)
+
+                                # Run evaluation
+                                evaluation = evaluator.evaluate(response)
+                                interpretation = evaluator.interpret(evaluation)
+
+                                # Store results
+                                prompt_result["results"][test_name] = {
+                                    "raw_results": evaluation,
+                                    "interpretation": interpretation
+                                }
+                            except Exception as eval_err:
+                                # Record evaluator error but continue with other evaluators
+                                logger.error(f"Error in evaluator {test_name}: {eval_err}")
+                                prompt_result["results"][test_name] = {
+                                    "error": str(eval_err),
+                                    "raw_results": {"error": str(eval_err)},
+                                    "interpretation": f"Error in evaluation: {str(eval_err)}"
+                                }
+                    except Exception as resp_err:
+                        # Record response generation error
+                        prompt_result["response"] = f"Error generating response: {str(resp_err)}"
+                        prompt_result["error"] = str(resp_err)
+
+                    model_result["prompts"].append(prompt_result)
+            except Exception as model_err:
+                # Record model error
+                model_result["error"] = str(model_err)
+
+            results.append(model_result)
+
+        return {
+            "success": True,
+            "data": results
+        }
+    except ValueError as ve:
+        # Handle validation errors
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": str(ve)}
+        )
+    except Exception as e:
+        # Handle unexpected errors
+        logger.error(f"Error running batch test: {str(e)}")
+        logger.error(traceback.format_exc())
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
 
 @app.get("/api")
 def api_root():
