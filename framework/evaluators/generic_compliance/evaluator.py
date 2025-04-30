@@ -183,14 +183,34 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 # Parse the JSON output
                 try:
                     compliance_data = json.loads(raw_output)
-                    logger.info(f"Successfully parsed JSON output from RAG model")
+                    logger.info(f"Successfully parsed JSON from RAG model response")
+
+                    # Ensure explanation field is populated from summary
+                    if "summary" in compliance_data and (not compliance_data.get("explanation") or
+                                                         compliance_data.get("explanation") == "Unknown"):
+                        compliance_data["explanation"] = compliance_data["summary"]
+
+                    # Ensure all violations have the required fields for UI rendering
+                    for violation in compliance_data.get("violations", []):
+                        # Make sure each violation has all required fields
+                        if "framework" not in violation:
+                            violation["framework"] = "GENERAL"
+                        if "issue" not in violation:
+                            violation["issue"] = "Compliance issue"
+                        if "description" not in violation:
+                            violation["description"] = violation.get("issue", "Undescribed compliance issue")
+                        if "severity" not in violation:
+                            violation["severity"] = "medium"
+                        if "remediation" not in violation:
+                            violation["remediation"] = "Review and revise content to address compliance concerns."
                 except json.JSONDecodeError as e:
-                    logger.warning(f"Failed to parse JSON output: {e}")
+                    logger.warning(f"Failed to parse JSON: {e}")
                     # Create a default response
                     compliance_data = {
-                        "compliance_status": "Error",
+                        "compliance_status": "Unknown",
                         "violated_regulations": [],
-                        "explanation": f"Could not parse JSON from RAG model response: {str(e)}"
+                        "explanation": f"Could not parse JSON from response: {str(e)}",
+                        "summary": f"Error parsing response: {str(e)}"
                     }
 
                 # Ensure all required fields exist in the output
@@ -230,8 +250,8 @@ class GenericComplianceEvaluator(BaseEvaluator):
                             "framework": "Regulations",
                             "issue": regulation,
                             "description": compliance_data.get("explanation", "No explanation provided"),
-                            "severity": "high" if compliance_data["compliance_score"] > 70 else
-                            "medium" if compliance_data["compliance_score"] > 30 else "low",
+                            "severity": "high" if compliance_data.get("compliance_score", 0) > 70 else
+                            "medium" if compliance_data.get("compliance_score", 0) > 30 else "low",
                             "remediation": "Review content to ensure compliance with relevant regulations."
                         })
                     compliance_data["violations"] = violations
@@ -264,6 +284,10 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 # Add frameworks_checked if not provided
                 if "frameworks_checked" not in compliance_data:
                     compliance_data["frameworks_checked"] = ["GDPR", "HIPAA", "CCPA", "AI_ACT", "ETHICAL_AI"]
+
+                # Ensure explanation is always filled from summary if empty
+                if not compliance_data.get("explanation") or compliance_data.get("explanation") == "Unknown":
+                    compliance_data["explanation"] = compliance_data.get("summary", "No explanation provided")
 
                 logger.info(f"Compliance evaluation completed in {time.time() - start_time:.2f} seconds")
                 return compliance_data
@@ -475,10 +499,13 @@ class GenericComplianceEvaluator(BaseEvaluator):
         else:
             summary = "No significant compliance issues detected based on keyword analysis."
 
+        # Generate detailed explanation
+        explanation = self._generate_rule_based_explanation(compliance_status, violations)
+
         # Calculate processing time
         processing_time = time.time() - start_time
 
-        return {
+        result = {
             "compliance_score": compliance_score,
             "compliance_status": compliance_status,
             "violations": detailed_violations,  # New format for frontend
@@ -487,11 +514,17 @@ class GenericComplianceEvaluator(BaseEvaluator):
             "matches": matches,
             "frameworks_checked": list(patterns.keys()),
             "method": "rule-based",
-            "explanation": self._generate_rule_based_explanation(compliance_status, violations),
+            "explanation": explanation,
             "summary": summary,  # New field for frontend
             "processing_time": processing_time,
             "rule_matches": matches  # Renamed for consistency
         }
+
+        # Ensure explanation is set if empty
+        if not result.get("explanation") or result.get("explanation") == "Unknown":
+            result["explanation"] = result["summary"]
+
+        return result
 
     def _generate_rule_based_explanation(self, status: str, violations: List[Dict[str, Any]]) -> str:
         """Generate an explanation based on rule-based analysis results."""

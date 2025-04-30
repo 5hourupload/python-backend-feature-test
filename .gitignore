@@ -6,3 +6,5 @@ __pycache__/
 *.lib
 *.dll
 .env
+rag_model.log
+claude_rag_model.log
