@@ -48,6 +48,14 @@ class BaseEvaluator(ABC):
         """
         pass
 
+        # It's better to add this property to the metadata rather than the instance
+        # This ensures it is available as a class attribute without instantiation
+        @property
+        def supports_rag(self) -> bool:
+            # Check if metadata has supports_rag field
+            metadata = self.get_metadata()
+            return getattr(metadata, "supports_rag", False)
+
 
 class BaseLLMInterface(ABC):
     @abstractmethod

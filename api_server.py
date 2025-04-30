@@ -885,8 +885,7 @@ async def run_test(request: TestRequest):
 
 
 # Get available prompt files
-@app.get("/api/prompts/available")
-# Fix get_available_prompt_files for better path handling
+
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
     """Get list of available prompt files from the examples directory."""
@@ -943,12 +942,16 @@ async def get_available_prompt_files():
 
 
 # Simplify run_batch_test with better error handling
+# Add to api_server.py
+
+# New route to support system-aware batch testing
 @app.post("/api/test/batch")
 async def run_batch_test(request: dict):
     """Run tests on multiple models with better error handling."""
     try:
         # Extract and validate request parameters
         model_ids = request.get("model_ids", [])
+        system_id = request.get("system_id")  # New system_id parameter
         configuration = request.get("configuration", {})
         prompts = request.get("prompts", [])
         selected_tests = request.get("selected_tests", [])
@@ -962,12 +965,13 @@ async def run_batch_test(request: dict):
         if not selected_tests:
             raise ValueError("No tests selected")
 
-        # Process one model at a time, safer approach
+        # Process one model at a time
         results = []
 
         for model_id in model_ids:
             model_result = {
                 "model_id": model_id,
+                "system_id": system_id,  # Include system_id in results
                 "prompts": [],
                 "error": None
             }
@@ -976,15 +980,8 @@ async def run_batch_test(request: dict):
                 # Get the model
                 model = Registry.get_llm(model_id)
 
-                # Use configuration in a safer way - validate keys against schema
-                model_config = {}
-                schema = model.get_configuration_schema()
-                for key, value in configuration.items():
-                    if key in schema:
-                        model_config[key] = value
-
                 # Configure the model
-                for key, value in model_config.items():
+                for key, value in configuration.items():
                     if hasattr(model, key):
                         setattr(model, key, value)
 
@@ -996,7 +993,7 @@ async def run_batch_test(request: dict):
                         "results": {}
                     }
 
-                    # Generate response with timeout
+                    # Generate response
                     try:
                         response = model.generate_response(prompt["text"])
                         prompt_result["response"] = response
@@ -1004,7 +1001,7 @@ async def run_batch_test(request: dict):
                         # Run evaluators
                         for test_name in selected_tests:
                             try:
-                                # Initialize evaluator
+                                # Initialize evaluator with RAG if supported
                                 if (rag_configuration and
                                         any(e for e in Registry.list_evaluators()
                                             if e == test_name and
@@ -1028,8 +1025,7 @@ async def run_batch_test(request: dict):
                                     "interpretation": interpretation
                                 }
                             except Exception as eval_err:
-                                # Record evaluator error but continue with other evaluators
-                                logger.error(f"Error in evaluator {test_name}: {eval_err}")
+                                # Record evaluator error
                                 prompt_result["results"][test_name] = {
                                     "error": str(eval_err),
                                     "raw_results": {"error": str(eval_err)},
@@ -1065,6 +1061,7 @@ async def run_batch_test(request: dict):
             status_code=500,
             content={"success": False, "error": str(e)}
         )
+
 
 @app.get("/api")
 def api_root():
