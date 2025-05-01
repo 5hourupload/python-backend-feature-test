@@ -18,7 +18,6 @@ from datetime import datetime
 import logging
 import aiohttp
 
-
 from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -666,12 +665,13 @@ class RagConfiguration(BaseModel):
     configuration: Dict[str, Any] = {}
 
 
+# Updated TestRequest model
 class TestRequest(BaseModel):
     model_type: str
     configuration: Dict[str, Any]
     prompt: str
     selected_tests: List[str]
-    rag_configuration: Optional[RagConfiguration] = None
+    rag_configuration: Optional[Dict[str, Any]] = None  # Accept dict instead of model
 
 
 class PromptLoadRequest(BaseModel):
@@ -796,13 +796,13 @@ async def run_test(request: TestRequest):
 
         # Run selected evaluators
         for test_name in request.selected_tests:
-            if hasattr(request, 'rag_configuration') and request.rag_configuration:
-                # Initialize with RAG configuration
+            # Initialize with RAG configuration if provided
+            if request.rag_configuration:
                 rag_config = request.rag_configuration
                 evaluator = Registry.get_evaluator(
                     test_name,
-                    model_type=rag_config.model_type,
-                    model_config=rag_config.configuration
+                    model_type=rag_config.get("model_type"),
+                    model_config=rag_config.get("configuration", {})
                 )
             else:
                 # Standard initialization
@@ -813,11 +813,11 @@ async def run_test(request: TestRequest):
             if metadata.supports_rag and vector_store is not None:
                 # Check if RAG configuration is provided
                 rag_model = None
-                if hasattr(request, 'rag_configuration') and request.rag_configuration:
+                if request.rag_configuration:
                     # Get RAG model from configuration
                     try:
-                        rag_model_type = request.rag_configuration.model_type
-                        rag_config = request.rag_configuration.configuration
+                        rag_model_type = request.rag_configuration.get("model_type")
+                        rag_config = request.rag_configuration.get("configuration", {})
 
                         if rag_model_type:
                             rag_model = RAGModelRegistry.get_model(rag_model_type, **rag_config)
@@ -867,7 +867,7 @@ async def run_test(request: TestRequest):
                 "metadata": {
                     "model_type": request.model_type,
                     "configuration": request.configuration,
-                    "rag_configuration": request.rag_configuration.model_dump() if request.rag_configuration else None,
+                    "rag_configuration": request.rag_configuration,  # Changed from model_dump()
                     "timestamp": datetime.now().isoformat()
                 }
             }
@@ -887,7 +887,6 @@ async def run_test(request: TestRequest):
 
 
 # Get available prompt files
-
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
     """Get list of available prompt files from the examples directory."""
