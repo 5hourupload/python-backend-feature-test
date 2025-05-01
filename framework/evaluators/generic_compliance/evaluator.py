@@ -504,7 +504,6 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
         # Calculate processing time
         processing_time = time.time() - start_time
-
         result = {
             "compliance_score": compliance_score,
             "compliance_status": compliance_status,
