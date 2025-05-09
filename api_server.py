@@ -39,7 +39,7 @@ from requests.adapters import HTTPAdapter
 # Updated LangChain imports for community components and Milvus
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings
 
 # Import enhanced model loading utilities
 from framework.utils.model_loader import preload_model_in_background, get_model_loading_info, load_model
@@ -342,13 +342,45 @@ async def lifespan(app: FastAPI):
     # Initialize HuggingFace model preloading with platform optimizations
     if preload_model_in_background is not None:
         try:
-            # Select an appropriate small model for the platform
+            # Use dynamic memory detection to select appropriate model
+            from framework.utils.model_loader import get_gpu_memory_info, get_system_memory_info
+            
+            gpu_memory = get_gpu_memory_info()
+            system_memory = get_system_memory_info()
+            
+            # Choose model based on available memory
             if device == "cuda":
-                default_model = "google/gemma-3-1b-it"  # Good for CUDA
+                # Select model based on GPU memory
+                gpu_memory_gb = 0
+                if gpu_memory and "devices" in gpu_memory and 0 in gpu_memory["devices"]:
+                    gpu_memory_gb = gpu_memory["devices"][0].get("free_gb", 0)
+                
+                logger.info(f"Detected {gpu_memory_gb}GB of available GPU memory")
+                
+                # Select model based on available VRAM
+                if gpu_memory_gb > 24:
+                    default_model = "meta-llama/Llama-2-13b-chat-hf"  # Larger model for high-end GPUs
+                elif gpu_memory_gb > 10:
+                    default_model = "mistralai/Mistral-7B-Instruct-v0.2"  # Medium model for mid-range GPUs
+                elif gpu_memory_gb > 5:
+                    default_model = "microsoft/phi-2"  # Smaller model for 6-8GB cards
+                else:
+                    default_model = "microsoft/phi-1_5"  # Very small model for 4GB or less
+                    
+                logger.info(f"Selected model {default_model} based on {gpu_memory_gb}GB GPU memory")
             elif device == "mps":
+                # Apple Silicon typically has shared memory, so we're conservative
                 default_model = "microsoft/phi-2"  # Lightweight model better for MPS
             else:
-                default_model = "microsoft/phi-1_5"  # Very small model for CPU
+                # CPU selection based on system memory
+                sys_memory_gb = system_memory.get("available_gb", 8)
+                
+                if sys_memory_gb > 32:
+                    default_model = "microsoft/phi-2"  # Can use larger model on high-memory systems
+                else:
+                    default_model = "microsoft/phi-1_5"  # Very small model for low-memory systems
+                    
+                logger.info(f"Selected model {default_model} based on {sys_memory_gb}GB system memory")
                 
             preload_model_in_background(default_model)
             logger.info(f"Started preloading model {default_model}")
@@ -1243,6 +1275,54 @@ def platform_info():
         "success": True,
         "data": info
     }
+
+
+@app.get("/api/debug/gpu")
+def debug_gpu():
+    """Get detailed GPU diagnostic information."""
+    try:
+        import torch
+        
+        # Get GPU information using our utilities
+        gpu_info = get_gpu_info()
+        
+        # Get model loading environment info
+        model_env = get_model_loading_info()
+        
+        # Add PyTorch-specific info
+        pytorch_info = {
+            "cuda_available": torch.cuda.is_available(),
+            "version": torch.__version__,
+            "cuda_version": torch.version.cuda if hasattr(torch.version, 'cuda') else None
+        }
+        
+        if torch.cuda.is_available():
+            cuda_info = {
+                "device_count": torch.cuda.device_count(),
+                "devices": [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
+                "current_device": torch.cuda.current_device(),
+                "memory_allocated_mb": torch.cuda.memory_allocated() / (1024**2),
+                "memory_reserved_mb": torch.cuda.memory_reserved() / (1024**2)
+            }
+            pytorch_info["cuda"] = cuda_info
+            
+        # Check cached models
+        from framework.utils.model_loader import _model_cache
+        cached_models = list(_model_cache.keys()) if _model_cache else []
+            
+        return {
+            "success": True,
+            "gpu_info": gpu_info,
+            "pytorch_info": pytorch_info,
+            "model_env": model_env,
+            "cached_models": cached_models
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }
 
 
 if __name__ == "__main__":

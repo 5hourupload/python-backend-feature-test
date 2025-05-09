@@ -8,7 +8,15 @@ import sys
 import gc
 import json
 import shutil
-from typing import Dict, Tuple, Any, Optional, List, Union
+import re
+from typing import Dict, Tuple, Any, Optional, List, Union, Callable
+
+# Import psutil for memory detection, with fallback if not available
+try:
+    import psutil
+    HAS_PSUTIL = True
+except ImportError:
+    HAS_PSUTIL = False
 
 # Import our container and GPU utilities
 from .container_utils import (
@@ -31,6 +39,16 @@ _HAS_ACCELERATE = False
 _HAS_BITSANDBYTES = False
 _HAS_TORCH = False
 _HAS_TRANSFORMERS = False
+
+# Model size categories based on parameter counts (approximate sizes in billions)
+MODEL_SIZES = {
+    "tiny": 0.5,      # < 1B parameters (e.g., distilbert, TinyLlama)
+    "small": 1.5,     # 1-2B parameters (e.g., phi-1.5, gemma-2b)
+    "medium": 3.5,    # 2-5B parameters (e.g., phi-2, gemma-3-1b-it)
+    "large": 8.0,     # 5-10B parameters (e.g., Llama-7b, Mistral-7B)
+    "xlarge": 13.0,   # 10-20B parameters (e.g., Llama-13b)
+    "xxlarge": 70.0   # >20B parameters (e.g., Llama-65B, GPT-3 175B)
+}
 
 try:
     import accelerate
@@ -244,6 +262,9 @@ def preload_model_in_background(
                 cache_dir=os.path.join(models_dir, "transformers")
             )
 
+            # Flag to track if we're using device_map (Accelerate)
+            using_accelerate = False
+            
             # Set device map depending on available hardware
             if device == "cuda":
                 # Set quantization if GPU available and requested
@@ -251,57 +272,29 @@ def preload_model_in_background(
                     device_map = "auto"
                     model_kwargs = get_quantization_config(bits=quantization, device_map=device_map)
                     logger.info(f"Using {quantization}-bit quantization for {model_id}")
-                # Apply container/WSL-specific optimizations for CUDA
-                elif in_container:
-                    # Container optimizations for CUDA
-                    device_map = "auto"
-                    model_kwargs = {
-                        "torch_dtype": dtype,
-                        "low_cpu_mem_usage": True,
-                        "device_map": device_map,
-                        # Additional optimizations for containers
-                        "offload_folder": os.path.join(env_info["temp_dir"], "offload"),
-                    }
-                elif in_wsl:
-                    # WSL optimizations for CUDA
-                    device_map = "auto"
-                    model_kwargs = {
-                        "torch_dtype": dtype,
-                        "low_cpu_mem_usage": True,
-                        "device_map": device_map,
-                        # Conservative memory settings for WSL
-                        "max_memory": {0: "8GiB"}
-                    }
+                    using_accelerate = True
                 else:
                     # Standard CUDA setup
-                    device_map = "auto"
                     model_kwargs = {
                         "torch_dtype": dtype,
                         "low_cpu_mem_usage": True,
-                        "device_map": device_map,
+                        "device_map": "auto",
                     }
-                # Explicit device ID for pipeline
-                device_id = 0
+                    using_accelerate = True
             elif device == "mps":
                 # Apple Silicon optimization
-                device_map = None
                 model_kwargs = {
                     "torch_dtype": dtype,
                     "low_cpu_mem_usage": True,
                 }
-                # MPS is device 0 in transformers pipeline on Apple Silicon
-                device_id = "mps"
+                using_accelerate = False
             else:
                 # CPU fallback
-                device_map = None
                 model_kwargs = {
                     "torch_dtype": dtype,
                     "low_cpu_mem_usage": True,
                 }
-                # -1 means CPU in transformers pipeline
-                device_id = -1
-
-            logger.info(f"Using device: {device} (device_map: {device_map}, device_id: {device_id})")
+                using_accelerate = False
 
             # Add platform-specific optimizations
             if platform.system() == "Windows":
@@ -309,7 +302,7 @@ def preload_model_in_background(
                 if "OMP_NUM_THREADS" not in os.environ:
                     os.environ["OMP_NUM_THREADS"] = "4"
                     
-            # Use Accelerate for efficient loading if available
+            # Use Accelerate for efficient loading if available and on CUDA
             if _HAS_ACCELERATE and device == "cuda":
                 try:
                     from accelerate import infer_auto_device_map, init_empty_weights
@@ -324,30 +317,69 @@ def preload_model_in_background(
                     with init_empty_weights():
                         empty_model = AutoModelForCausalLM.from_config(config)
                         
-                    # Compute optimal device map
-                    memory_device_map = infer_auto_device_map(
-                        empty_model, 
-                        max_memory={0: "12GiB", "cpu": "24GiB"},
-                        dtype=dtype
-                    )
+                    # Use dynamic memory allocation based on model size and available hardware
+                    memory_map = get_memory_requirements(model_id)
+                    logger.info(f"Using dynamic memory allocation map: {memory_map}")
+                    
+                    # Double-check that memory map is properly formatted (redundant but safer)
+                    memory_map = validate_memory_map(memory_map)
+                    
+                    try:
+                        memory_device_map = infer_auto_device_map(
+                            empty_model, 
+                            max_memory=memory_map,
+                            dtype=dtype
+                        )
+                    except ValueError as e:
+                        logger.error(f"Error in device map calculation: {e}")
+                        logger.warning("Falling back to conservative default device map")
+                        # Fallback to a very conservative default
+                        memory_device_map = {"cpu": [module for module in empty_model.modules()]}
+                    except Exception as e:
+                        logger.error(f"Unexpected error in device map calculation: {e}")
+                        logger.error(traceback.format_exc())
+                        # Use a simple fallback
+                        memory_device_map = {"cpu": [module for module in empty_model.modules()]}
                     
                     # Override device map with optimized one
                     model_kwargs["device_map"] = memory_device_map
                     logger.info(f"Using optimized device map: {memory_device_map}")
+                    using_accelerate = True
                 except Exception as e:
                     logger.warning(f"Error using Accelerate for device map: {e}")
-                
-            # Load model using pipeline with proper caching directory
+                    logger.warning(f"Memory map that caused the error: {memory_map}")
+                    logger.warning(f"Exception type: {type(e).__name__}")
+                    if hasattr(e, '__traceback__'):
+                        logger.warning(f"Traceback: {traceback.format_tb(e.__traceback__)}")
+                    using_accelerate = False
+            
+            # Import pipeline here to avoid circular imports
             from transformers import pipeline
-            model = pipeline(
-                "text-generation",
-                model=model_id,
-                model_kwargs=model_kwargs,
-                device=device_id,
-                return_full_text=False,
-                trust_remote_code=True,
-                cache_dir=os.path.join(models_dir, "transformers")
-            )
+            
+            # Build pipeline kwargs
+            pipeline_kwargs = {
+                "model": model_id,
+                "model_kwargs": model_kwargs,
+                "return_full_text": False,
+                "trust_remote_code": True,
+                "cache_dir": os.path.join(models_dir, "transformers")
+            }
+            
+            # CRITICAL: Only add device parameter if NOT using Accelerate
+            if not using_accelerate:
+                logger.info(f"Adding device={device} parameter to pipeline")
+                if device == "cuda":
+                    pipeline_kwargs["device"] = 0
+                elif device == "mps":
+                    pipeline_kwargs["device"] = "mps"
+                else:
+                    pipeline_kwargs["device"] = -1
+            else:
+                logger.info("Using Accelerate device_map - omitting device parameter")
+                
+            # Load model
+            logger.info(f"Creating pipeline with kwargs: {pipeline_kwargs}")
+            model = pipeline("text-generation", **pipeline_kwargs)
 
             # Log actual device
             if hasattr(model, "device"):
@@ -358,7 +390,7 @@ def preload_model_in_background(
                 device_str = f"Unknown (intended: {device})"
 
             logger.info(f"Model loaded on device: {device_str}")
-            print(f"Device set to use {device_str}")
+            print(f"Model {model_id} successfully loaded on {device_str}")
 
             # Cache the model
             _model_cache[model_id] = (tokenizer, model)
@@ -384,6 +416,434 @@ def get_cached_model(model_id: str) -> Tuple[Any, Any]:
         Tuple of (tokenizer, model) or (None, None) if not cached
     """
     return _model_cache.get(model_id, (None, None))
+
+
+def get_model_size_category(model_id: str) -> str:
+    """
+    Determine the size category of a model based on its ID or name.
+    
+    Args:
+        model_id: The model identifier (e.g., "google/gemma-2b", "microsoft/phi-2")
+        
+    Returns:
+        A string representing the model's size category: tiny, small, medium, large, xlarge, xxlarge
+    """
+    # Extract parameter count from model ID if possible
+    size_match = re.search(r'(\d+)b\b', model_id.lower())
+    b_match = re.search(r'-(\d+\.?\d*)b', model_id.lower())
+    
+    size_in_billions = None
+    
+    # If we have a direct parameter size in the model name
+    if size_match:
+        try:
+            size_in_billions = float(size_match.group(1))
+            logger.debug(f"Extracted model size from model ID: {size_in_billions}B parameters")
+        except ValueError:
+            pass
+    elif b_match:
+        try:
+            size_in_billions = float(b_match.group(1))
+            logger.debug(f"Extracted model size from model ID: {size_in_billions}B parameters")
+        except ValueError:
+            pass
+            
+    # If we couldn't extract from the name, use a lookup for common models
+    if size_in_billions is None:
+        model_name_lower = model_id.lower()
+        
+        # Known model sizes lookup
+        known_models = {
+            # Tiny models
+            "distilbert": "tiny",
+            "mobilevit": "tiny",
+            "tiny-llama": "tiny",
+            "flan-t5-small": "tiny",
+            
+            # Small models
+            "phi-1": "small",
+            "phi-1.5": "small",
+            "gemma-2b": "small",
+            "cerebras-gpt-1.3b": "small",
+            "stable-lm-1.6b": "small",
+            
+            # Medium models
+            "phi-2": "medium",
+            "flan-t5-base": "medium",
+            "gemma-3-1b-it": "medium",
+            "gemma-3-1b": "medium",
+            
+            # Large models
+            "llama-7b": "large",
+            "mistral-7b": "large",
+            "mpt-7b": "large",
+            "flan-t5-large": "large",
+            
+            # XLarge models
+            "llama-13b": "xlarge",
+            "flan-t5-xl": "xlarge",
+            
+            # XXLarge models
+            "llama-70b": "xxlarge",
+            "llama-65b": "xxlarge",
+            "falcon-40b": "xxlarge",
+            "flan-t5-xxl": "xxlarge"
+        }
+        
+        for model_pattern, size in known_models.items():
+            if model_pattern in model_name_lower:
+                logger.debug(f"Matched model to known size category: {size}")
+                return size
+        
+        # Default to medium if we can't determine the size
+        logger.debug(f"Could not determine model size for {model_id}, defaulting to 'medium'")
+        return "medium"
+    
+    # Determine category based on parameter count
+    for category, threshold in sorted(MODEL_SIZES.items(), key=lambda x: x[1]):
+        if size_in_billions <= threshold:
+            logger.debug(f"Categorized model as {category} based on size {size_in_billions}B parameters")
+            return category
+    
+    # If it's larger than all thresholds, it's xxlarge
+    return "xxlarge"
+
+
+def get_gpu_memory_info() -> Dict[str, Any]:
+    """
+    Get detailed information about GPU memory availability.
+    
+    Returns:
+        Dictionary with GPU memory information or empty dict if not available
+    """
+    memory_info = {}
+    
+    if _HAS_TORCH and torch.cuda.is_available():
+        try:
+            device_count = torch.cuda.device_count()
+            memory_info["device_count"] = device_count
+            memory_info["devices"] = {}
+            
+            for i in range(device_count):
+                device_props = torch.cuda.get_device_properties(i)
+                total_memory = device_props.total_memory
+                allocated_memory = torch.cuda.memory_allocated(i)
+                reserved_memory = torch.cuda.memory_reserved(i)
+                free_memory = total_memory - allocated_memory
+                
+                memory_info["devices"][i] = {
+                    "name": device_props.name,
+                    "total_bytes": total_memory,
+                    "total_gb": round(total_memory / (1024**3), 2),
+                    "allocated_bytes": allocated_memory,
+                    "allocated_gb": round(allocated_memory / (1024**3), 2),
+                    "reserved_bytes": reserved_memory,
+                    "reserved_gb": round(reserved_memory / (1024**3), 2),
+                    "free_bytes": free_memory,
+                    "free_gb": round(free_memory / (1024**3), 2),
+                    "compute_capability": f"{device_props.major}.{device_props.minor}"
+                }
+        except Exception as e:
+            logger.warning(f"Error getting GPU memory info: {e}")
+            
+    return memory_info
+
+
+def get_system_memory_info() -> Dict[str, Any]:
+    """
+    Get information about system memory (RAM) availability.
+    
+    Returns:
+        Dictionary with system memory information or empty dict if not available
+    """
+    memory_info = {}
+    
+    # Try to get system memory info using psutil
+    if HAS_PSUTIL:
+        try:
+            virtual_memory = psutil.virtual_memory()
+            memory_info["total_bytes"] = virtual_memory.total
+            memory_info["total_gb"] = round(virtual_memory.total / (1024**3), 2)
+            memory_info["available_bytes"] = virtual_memory.available
+            memory_info["available_gb"] = round(virtual_memory.available / (1024**3), 2)
+            memory_info["used_bytes"] = virtual_memory.used
+            memory_info["used_gb"] = round(virtual_memory.used / (1024**3), 2)
+            memory_info["percent_used"] = virtual_memory.percent
+        except Exception as e:
+            logger.warning(f"Error getting system memory info with psutil: {e}")
+    
+    # Fallback to platform-specific methods if psutil failed or isn't available
+    if not memory_info:
+        try:
+            if platform.system() == "Windows":
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                c_ulonglong = ctypes.c_ulonglong
+                
+                class MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", c_ulonglong),
+                        ("ullAvailPhys", c_ulonglong),
+                        ("ullTotalPageFile", c_ulonglong),
+                        ("ullAvailPageFile", c_ulonglong),
+                        ("ullTotalVirtual", c_ulonglong),
+                        ("ullAvailVirtual", c_ulonglong),
+                        ("ullAvailExtendedVirtual", c_ulonglong),
+                    ]
+                    
+                memory_status = MEMORYSTATUSEX()
+                memory_status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                kernel32.GlobalMemoryStatusEx(ctypes.byref(memory_status))
+                
+                memory_info["total_bytes"] = memory_status.ullTotalPhys
+                memory_info["total_gb"] = round(memory_status.ullTotalPhys / (1024**3), 2)
+                memory_info["available_bytes"] = memory_status.ullAvailPhys
+                memory_info["available_gb"] = round(memory_status.ullAvailPhys / (1024**3), 2)
+                memory_info["percent_used"] = memory_status.dwMemoryLoad
+                
+            elif platform.system() == "Linux":
+                # Read from /proc/meminfo
+                with open('/proc/meminfo', 'r') as f:
+                    meminfo = f.readlines()
+                
+                mem_total = 0
+                mem_available = 0
+                
+                for line in meminfo:
+                    if line.startswith('MemTotal:'):
+                        mem_total = int(line.split()[1]) * 1024  # Convert from KB to bytes
+                    elif line.startswith('MemAvailable:'):
+                        mem_available = int(line.split()[1]) * 1024  # Convert from KB to bytes
+                
+                if mem_total > 0:
+                    memory_info["total_bytes"] = mem_total
+                    memory_info["total_gb"] = round(mem_total / (1024**3), 2)
+                    memory_info["available_bytes"] = mem_available
+                    memory_info["available_gb"] = round(mem_available / (1024**3), 2)
+                    memory_info["percent_used"] = round(100 * (1 - mem_available / mem_total), 2)
+                    
+            elif platform.system() == "Darwin":  # macOS
+                import subprocess
+                
+                # Use sysctl to get total memory
+                total_output = subprocess.check_output(['sysctl', 'hw.memsize']).decode('utf-8')
+                total_memory = int(total_output.split()[1])
+                
+                # Use vm_stat to get page info
+                vm_stat = subprocess.check_output(['vm_stat']).decode('utf-8')
+                
+                # Parse vm_stat output
+                page_size = 4096  # Default page size for macOS
+                pages_free = 0
+                pages_active = 0
+                pages_inactive = 0
+                pages_speculative = 0
+                
+                for line in vm_stat.splitlines():
+                    if 'page size of' in line:
+                        page_size = int(line.split()[-2])
+                    elif 'Pages free:' in line:
+                        pages_free = int(line.split()[2].strip('.'))
+                    elif 'Pages active:' in line:
+                        pages_active = int(line.split()[2].strip('.'))
+                    elif 'Pages inactive:' in line:
+                        pages_inactive = int(line.split()[2].strip('.'))
+                    elif 'Pages speculative:' in line:
+                        pages_speculative = int(line.split()[2].strip('.'))
+                
+                # Calculate available memory
+                available_memory = (pages_free + pages_inactive + pages_speculative) * page_size
+                
+                memory_info["total_bytes"] = total_memory
+                memory_info["total_gb"] = round(total_memory / (1024**3), 2)
+                memory_info["available_bytes"] = available_memory
+                memory_info["available_gb"] = round(available_memory / (1024**3), 2)
+                memory_info["percent_used"] = round(100 * (1 - available_memory / total_memory), 2)
+                
+        except Exception as e:
+            logger.warning(f"Error getting system memory info with platform-specific method: {e}")
+            
+    return memory_info
+
+
+def validate_memory_map(memory_map: Dict[Union[int, str], Any]) -> Dict[Union[int, str], str]:
+    """
+    Ensure all memory map values are properly formatted strings for Accelerate.
+    
+    Args:
+        memory_map: Dictionary mapping device IDs to memory values
+        
+    Returns:
+        Dictionary with properly formatted memory strings
+    """
+    # Handle the case where memory_map is None
+    if memory_map is None:
+        logger.warning("Received None memory map, returning default values")
+        return {0: "3GiB", "cpu": "8GiB"}
+    validated_map = {}
+    
+    for key, value in memory_map.items():
+        # Ensure keys are proper types (convert string numbers to int for device IDs)
+        new_key = key
+        if isinstance(key, str) and key.isdigit():
+            new_key = int(key)
+        # Handle special case of "cpu"
+        elif isinstance(key, str) and key.lower() == "cpu":
+            new_key = "cpu"
+        
+        # Skip None values
+        if value is None:
+            continue
+            
+        # Already a properly formatted string
+        if isinstance(value, str) and any(value.endswith(suffix) for suffix in ['GB', 'GiB', 'MB', 'MiB']):
+            validated_map[new_key] = value
+        # Integer or float value (assumed to be in GB)
+        elif isinstance(value, (int, float)):
+            validated_map[new_key] = f"{int(value)}GiB"
+        # String that's a number
+        elif isinstance(value, str) and value.replace('.', '', 1).isdigit():
+            validated_map[new_key] = f"{value}GiB"
+        # Other strings - pass through as is
+        elif isinstance(value, str):
+            validated_map[new_key] = value
+        # Skip other types
+        else:
+            logger.warning(f"Skipping invalid memory value for device {new_key}: {value} (type: {type(value)})")
+            
+        # Log key conversion if it happened
+        if new_key != key:
+            logger.info(f"Converted memory map key from {key} ({type(key)}) to {new_key} ({type(new_key)})")
+    
+    return validated_map
+
+
+def get_memory_requirements(model_id: str, default_gpu_percent: float = 80.0) -> Dict[Union[int, str], str]:
+    """
+    Dynamically determine memory requirements based on available hardware and model size.
+    
+    Args:
+        model_id: The model identifier to load
+        default_gpu_percent: The default percentage of GPU memory to use if dynamic detection fails
+        
+    Returns:
+        A dictionary mapping device IDs to memory strings (e.g., {0: "3GiB", "cpu": "8GiB"})
+    """
+    logger.info(f"Determining memory requirements for model {model_id}")
+    
+    # Get model size category
+    model_category = get_model_size_category(model_id)
+    logger.info(f"Model {model_id} categorized as: {model_category}")
+    
+    # Define memory percentage to use based on model size
+    # More conservative (lower percentages) for larger models
+    memory_percent_map = {
+        "tiny": 90,      # Use up to 90% of available memory for tiny models
+        "small": 85,     # Use up to 85% for small models
+        "medium": 80,    # Use up to 80% for medium models
+        "large": 75,     # Use up to 75% for large models
+        "xlarge": 70,    # Use up to 70% for xlarge models
+        "xxlarge": 65    # Use up to 65% for xxlarge models
+    }
+    
+    # Get the percentage to use based on model category, fallback to default if not found
+    memory_percent = memory_percent_map.get(model_category, default_gpu_percent)
+    logger.info(f"Using {memory_percent}% of available memory for {model_category} model")
+    
+    # Memory requirements result
+    memory_map = {}
+    
+    # Get GPU memory info
+    gpu_memory = get_gpu_memory_info()
+    
+    if gpu_memory and gpu_memory.get("device_count", 0) > 0:
+        # We have GPU memory info, calculate for each device
+        for device_id, device_info in gpu_memory.get("devices", {}).items():
+            # Calculate safe memory to use (leave some headroom for CUDA operations)
+            total_gb = device_info.get("total_gb", 0)
+            
+            if total_gb > 0:
+                # Calculate memory to use based on percentage
+                usable_gb = total_gb * (memory_percent / 100.0)
+                
+                # Add some constraints based on model size
+                if model_category == "xxlarge" and usable_gb < 40:
+                    logger.warning(f"Device {device_id} has insufficient memory for xxlarge model (needs 40GB+, has {total_gb}GB)")
+                    # Skip this device or allocate minimum
+                    if total_gb >= 10:  # If at least 10GB, use it but with reduced allocation
+                        usable_gb = min(usable_gb, total_gb * 0.6)  # Use at most 60% for very large models on smaller GPUs
+                    else:
+                        continue  # Skip this device if too small
+                        
+                elif model_category == "xlarge" and usable_gb < 20:
+                    logger.warning(f"Device {device_id} has limited memory for xlarge model (ideal: 20GB+, has {total_gb}GB)")
+                    # Reduce allocation for smaller GPUs
+                    if total_gb >= 8:  # If at least 8GB, use it but with reduced allocation
+                        usable_gb = min(usable_gb, total_gb * 0.65)  # Use at most 65% for xlarge models on smaller GPUs
+                
+                elif model_category == "large" and usable_gb < 8:
+                    logger.warning(f"Device {device_id} has limited memory for large model (ideal: 8GB+, has {total_gb}GB)")
+                    # Reduce allocation for smaller GPUs
+                    if total_gb >= 4:  # If at least 4GB, use it but with reduced allocation
+                        usable_gb = min(usable_gb, total_gb * 0.7)  # Use at most 70% for large models on smaller GPUs
+                
+                # Format for Accelerate
+                memory_str = f"{int(usable_gb)}GiB"
+                memory_map[device_id] = memory_str
+                logger.info(f"Allocating {memory_str} for device {device_id} (total: {total_gb}GB)")
+    else:
+        # Fallback: no GPU memory info available
+        # Use a reasonable default for CUDA device 0
+        memory_map[0] = "3GiB"  # Conservative default if we can't get actual memory info
+        logger.warning(f"Could not detect GPU memory, using default allocation: {memory_map[0]}")
+    
+    # Get system memory for CPU offloading
+    system_memory = get_system_memory_info()
+    
+    if system_memory and "available_gb" in system_memory:
+        # Calculate CPU memory to use (more conservative than GPU)
+        total_gb = system_memory["available_gb"]
+        
+        if total_gb > 0:
+            # Use a lower percentage for CPU offloading to leave room for other processes
+            cpu_percent = max(30, memory_percent - 20)  # At least 30%, but generally 20% less than GPU percentage
+            usable_gb = total_gb * (cpu_percent / 100.0)
+            
+            # Cap based on model size
+            if model_category == "xxlarge":
+                usable_gb = min(usable_gb, 32)  # Cap at 32GB for xxlarge models
+            elif model_category == "xlarge":
+                usable_gb = min(usable_gb, 24)  # Cap at 24GB for xlarge models
+            elif model_category == "large":
+                usable_gb = min(usable_gb, 16)  # Cap at 16GB for large models
+            else:
+                usable_gb = min(usable_gb, 12)  # Cap at 12GB for medium and smaller models
+            
+            # Format for Accelerate
+            memory_str = f"{int(usable_gb)}GiB"
+            memory_map["cpu"] = memory_str
+            logger.info(f"Allocating {memory_str} for CPU offloading (available: {total_gb}GB)")
+    else:
+        # Fallback: no system memory info available
+        # Use reasonable defaults based on model size
+        cpu_memory_defaults = {
+            "tiny": "4GiB",
+            "small": "6GiB",
+            "medium": "8GiB",
+            "large": "12GiB",
+            "xlarge": "16GiB",
+            "xxlarge": "24GiB"
+        }
+        memory_map["cpu"] = cpu_memory_defaults.get(model_category, "8GiB")
+        logger.warning(f"Could not detect system memory, using default allocation: {memory_map['cpu']}")
+    
+    # Validate memory map to ensure proper formatting
+    validated_map = validate_memory_map(memory_map)
+    
+    logger.info(f"Final memory allocation map: {validated_map}")
+    return validated_map
 
 
 def get_model_loading_info() -> Dict[str, Any]:
@@ -442,6 +902,11 @@ def get_model_loading_info() -> Dict[str, Any]:
         except Exception as e:
             logger.warning(f"Could not get GPU memory info: {e}")
     
+    # Add system memory info
+    system_memory = get_system_memory_info()
+    if system_memory:
+        env_info["system_memory"] = system_memory
+
     return env_info
 
 
@@ -486,6 +951,8 @@ def load_model(
         device = gpu_manager.get_best_device()
     dtype = gpu_manager.get_dtype_for_device(device)
     
+    logger.info(f"Loading model {model_id} with device={device}, dtype={dtype}")
+    
     try:
         # Clean GPU memory
         gpu_manager.clean_gpu_memory()
@@ -500,32 +967,36 @@ def load_model(
             cache_dir=os.path.join(models_dir, "transformers")
         )
         
+        # Flag to track if we're using device_map (Accelerate)
+        using_accelerate = False
+        
         # Configure model loading based on device and quantization
         if device == "cuda":
             # Apply quantization if requested
             if quantization in (4, 8) and _HAS_BITSANDBYTES:
                 default_model_kwargs = get_quantization_config(bits=quantization)
-                device_id = 0
+                using_accelerate = True
                 logger.info(f"Using {quantization}-bit quantization")
             else:
-                device_id = 0
                 default_model_kwargs = {
                     "torch_dtype": dtype,
                     "low_cpu_mem_usage": True,
                     "device_map": "auto"
                 }
+                using_accelerate = True
         elif device == "mps":
-            device_id = "mps"
             default_model_kwargs = {
                 "torch_dtype": dtype,
                 "low_cpu_mem_usage": True
             }
+            using_accelerate = False
         else:
-            device_id = -1  # CPU
+            # CPU
             default_model_kwargs = {
                 "torch_dtype": dtype,
                 "low_cpu_mem_usage": True
             }
+            using_accelerate = False
             
         # Use Accelerate for efficient loading if available and on CUDA
         if _HAS_ACCELERATE and device == "cuda" and not quantization:
@@ -542,31 +1013,76 @@ def load_model(
                 with init_empty_weights():
                     empty_model = AutoModelForCausalLM.from_config(config)
                     
-                # Compute optimal device map
-                memory_device_map = infer_auto_device_map(
-                    empty_model, 
-                    max_memory={0: "12GiB", "cpu": "24GiB"},
-                    dtype=dtype
-                )
+                # Use dynamic memory allocation based on model size and available hardware
+                memory_map = get_memory_requirements(model_id)
+                logger.info(f"Using dynamic memory allocation map: {memory_map}")
+                
+                # Double-check that memory map is properly formatted (redundant but safer)
+                memory_map = validate_memory_map(memory_map)
+                
+                try:
+                    memory_device_map = infer_auto_device_map(
+                        empty_model, 
+                        max_memory=memory_map,
+                        dtype=dtype
+                    )
+                except ValueError as e:
+                    logger.error(f"Error in device map calculation: {e}")
+                    logger.warning("Falling back to conservative default device map")
+                    # Fallback to a very conservative default
+                    memory_device_map = {"cpu": [module for module in empty_model.modules()]}
+                except Exception as e:
+                    logger.error(f"Unexpected error in device map calculation: {e}")
+                    logger.error(traceback.format_exc())
+                    # Use a simple fallback
+                    memory_device_map = {"cpu": [module for module in empty_model.modules()]}
                 
                 # Override device map with optimized one
                 default_model_kwargs["device_map"] = memory_device_map
                 logger.info(f"Using optimized device map: {memory_device_map}")
+                using_accelerate = True
             except Exception as e:
                 logger.warning(f"Error using Accelerate for device map: {e}")
+                using_accelerate = False
             
         # Combine default kwargs with provided kwargs
         combined_kwargs = {**default_model_kwargs, **model_kwargs}
         
+        # Create pipeline kwargs
+        pipeline_kwargs = {
+            "model": model_id,
+            "model_kwargs": combined_kwargs,
+            "trust_remote_code": True,
+            "cache_dir": os.path.join(models_dir, "transformers")
+        }
+        
+        # CRITICAL: Only add device parameter if NOT using Accelerate
+        if not using_accelerate:
+            logger.info(f"Adding device={device} parameter to pipeline")
+            if device == "cuda":
+                pipeline_kwargs["device"] = 0
+            elif device == "mps":
+                pipeline_kwargs["device"] = "mps"
+            else:
+                pipeline_kwargs["device"] = -1
+        else:
+            logger.info("Using Accelerate device_map - omitting device parameter")
+        
         # Load the model with optimized settings
-        model = pipeline(
-            model_type,
-            model=model_id,
-            model_kwargs=combined_kwargs,
-            device=device_id,
-            trust_remote_code=True,
-            cache_dir=os.path.join(models_dir, "transformers")
-        )
+        logger.info(f"Creating pipeline with kwargs: {pipeline_kwargs}")
+        model = pipeline(model_type, **pipeline_kwargs)
+        
+        # Verify actual device placement
+        actual_device = None
+        if hasattr(model, 'device'):
+            actual_device = model.device
+        elif hasattr(model, 'model') and hasattr(model.model, 'device'):
+            actual_device = model.model.device
+            
+        if actual_device:
+            logger.info(f"Model loaded on actual device: {actual_device}")
+            if device == "cuda" and str(actual_device) != "cuda:0" and not using_accelerate:
+                logger.warning(f"Requested CUDA device but model is on {actual_device}")
         
         # Cache the model
         _model_cache[model_id] = (tokenizer, model)
