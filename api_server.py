@@ -8,6 +8,7 @@ import importlib
 import inspect
 import pkgutil
 import json
+import platform
 from typing import List, Dict, Any, Optional, Union
 import concurrent.futures
 from contextlib import asynccontextmanager
@@ -17,6 +18,16 @@ import re
 from datetime import datetime
 import logging
 import aiohttp
+
+# Import platform-aware utilities
+from framework.utils.container_utils import (
+    is_in_container, 
+    set_environment_variables, 
+    get_platform_info, 
+    is_windows_subsystem_for_linux
+)
+from framework.utils.gpu_manager import GPUManager
+from framework.utils.gpu_diagnostics import get_gpu_info, print_gpu_summary
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,11 +41,45 @@ from langchain_community.document_loaders import PyMuPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.embeddings import HuggingFaceEmbeddings
 
-from framework.rag_backend.models.llm_models import preload_model_in_background
+# Import enhanced model loading utilities
+from framework.utils.model_loader import preload_model_in_background, get_model_loading_info, load_model
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+# Initialize platform-specific environment
+# Detect platform and environment
+platform_info = get_platform_info()
+system_name = platform_info["system"]
+is_container = is_in_container()
+is_wsl = is_windows_subsystem_for_linux()
+
+# Set appropriate environment variables for the detected platform
+set_environment_variables()
+
+# Log detailed platform information
+logger.info(f"Platform: {system_name} ({platform_info['release']})")
+logger.info(f"Python version: {platform_info['python_version']}")
+logger.info(f"Container environment: {is_container}")
+logger.info(f"WSL environment: {is_wsl}")
+
+# Run diagnostics and print summary at server startup
+if logger.level <= logging.INFO:
+    try:
+        gpu_info = get_gpu_info()
+        # Log GPU recommendations if any
+        recommendations = gpu_info.get("recommendations", [])
+        if recommendations:
+            logger.info("GPU setup recommendations:")
+            for rec in recommendations:
+                logger.info(f"  - {rec}")
+    except Exception as e:
+        logger.error(f"Error running GPU diagnostics: {e}")
+        logger.error(traceback.format_exc())
+
+
 
 # working import path for the MilvusVectorStore
 try:
@@ -76,21 +121,58 @@ COLLECTION_NAME = "ComplyAI_New"
 
 
 def get_embeddings_model():
-    """Initialize and return embeddings model."""
+    """Initialize and return embeddings model with platform-specific optimizations."""
     global embeddings_model
     if embeddings_model is None:
         try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-
+            # Use GPUManager for consistent device selection across the application
+            gpu_manager = GPUManager()
+            device = gpu_manager.get_best_device()
+            
+            # Get basic model info for logging
+            device_info = gpu_manager.get_device_info()
+            
+            # Log device selection
+            if device == "cuda":
+                logger.info(f"CUDA is available. Found {device_info.get('device_count', 0)} CUDA device(s).")
+                logger.info(f"Using CUDA device(s): {', '.join(device_info.get('device_names', ['Unknown']))}")
+            elif device == "mps":
+                logger.info("Using MPS (Metal Performance Shaders) for Apple Silicon")
+            else:
+                logger.warning("No GPU detected. Using CPU for embeddings (this will be slower)")
+            
+            # Get models directory from container_utils for consistent cache location
+            from framework.utils.container_utils import get_models_dir
+            models_dir = get_models_dir()
+            cache_dir = os.path.join(models_dir, "embeddings")
+            
+            # Create settings based on the platform
+            model_kwargs = {"device": device}
+            
+            # Add platform-specific optimizations
+            if device == "cuda":
+                if is_container:
+                    # Container-specific settings for CUDA
+                    import torch
+                    model_kwargs["torch_dtype"] = torch.float16  # Use FP16 for memory efficiency
+                elif is_wsl:
+                    # WSL-specific settings
+                    pass
+                
+            # Initialize the embeddings model with platform-specific settings
             embeddings_model = HuggingFaceEmbeddings(
                 model_name="all-mpnet-base-v2",
-                model_kwargs={"device": device},
-                encode_kwargs={"normalize_embeddings": True}
+                model_kwargs=model_kwargs,
+                encode_kwargs={"normalize_embeddings": True},
+                cache_folder=cache_dir
             )
+            
             logger.info(f"Initialized embeddings model on {device}")
+            logger.info(f"Using cache directory: {cache_dir}")
+            
         except Exception as e:
             logger.error(f"Failed to initialize embeddings model: {e}")
+            logger.error(traceback.format_exc())
             raise
     return embeddings_model
 
@@ -100,9 +182,16 @@ def init_milvus_connection():
     """Initialize connection to Milvus."""
     try:
         from pymilvus import connections
-        # Explicitly connect to avoid ConnectionNotExistException
-        connections.connect("default", host="localhost", port="19530")
-        logger.info("Connected to Milvus server")
+
+        # Get host and port using container utilities
+        from framework.utils.container_utils import get_service_host
+
+        host = get_service_host("milvus", "localhost")
+        port = os.environ.get("MILVUS_PORT", "19530")
+
+        logger.info(f"Attempting to connect to Milvus at {host}:{port}")
+        connections.connect("default", host=host, port=port)
+        logger.info(f"Connected to Milvus server at {host}:{port}")
         return True
     except Exception as e:
         logger.error(f"Failed to connect to Milvus: {e}")
@@ -122,21 +211,27 @@ def init_milvus_collection():
         if utility.has_collection(COLLECTION_NAME):
             logger.info(f"Using existing Milvus collection: {COLLECTION_NAME}")
             embeddings = get_embeddings_model()
+            # Use environment variables for connection
+            milvus_host = os.getenv("MILVUS_HOST", "localhost")
+            milvus_port = os.getenv("MILVUS_PORT", "19530")
             return MilvusVectorStore(
                 embedding_function=embeddings,
                 collection_name=COLLECTION_NAME,
-                connection_args={"host": "localhost", "port": "19530"},
+                connection_args={"host": milvus_host, "port": milvus_port},
                 text_field="page_content"  # Specify the correct text field
             )
 
         # Otherwise create a new collection
         logger.info(f"Creating new Milvus collection: {COLLECTION_NAME}")
         embeddings = get_embeddings_model()
+        # Use environment variables for connection
+        milvus_host = os.getenv("MILVUS_HOST", "localhost")
+        milvus_port = os.getenv("MILVUS_PORT", "19530")
         return MilvusVectorStore.from_texts(
             texts=["initialization document"],
             embedding=embeddings,
             collection_name=COLLECTION_NAME,
-            connection_args={"host": "localhost", "port": "19530"},
+            connection_args={"host": milvus_host, "port": milvus_port},
             text_field="page_content"  # Specify the correct text field
         )
     except Exception as e:
@@ -193,7 +288,36 @@ async def lifespan(app: FastAPI):
     # Startup logic
     global vector_store
 
-    # Initialize Milvus collection
+    # Initialize GPU manager with cross-platform diagnostics
+    gpu_manager = GPUManager()
+    device = gpu_manager.get_best_device()
+    logger.info(f"GPU Manager initialized - Best device: {device}")
+    
+    # Run comprehensive GPU diagnostics and log results
+    try:
+        gpu_diagnostics = gpu_manager.run_diagnostics()
+        gpu_hardware = gpu_diagnostics.get("gpu_hardware", [])
+        if gpu_hardware:
+            logger.info(f"Detected {len(gpu_hardware)} GPU(s):")
+            for i, gpu in enumerate(gpu_hardware):
+                gpu_name = gpu.get('name', 'Unknown')
+                logger.info(f"  GPU {i+1}: {gpu_name}")
+        
+        # Log memory usage if CUDA is available
+        if device == "cuda":
+            gpu_manager.log_memory_usage()
+    except Exception as e:
+        logger.error(f"Error running GPU diagnostics: {e}")
+    
+    # Get model loading environment information
+    try:
+        model_env = get_model_loading_info()
+        logger.info(f"Models directory: {model_env.get('models_dir')}")
+        logger.info(f"Available disk space: {model_env.get('available_disk_gb')} GB")
+    except Exception as e:
+        logger.error(f"Error getting model loading info: {e}")
+    
+    # Initialize Milvus collection with platform-aware host resolution
     try:
         vector_store = init_milvus_collection()
         if vector_store:
@@ -215,17 +339,41 @@ async def lifespan(app: FastAPI):
         logger.error(f"Error discovering RAG models: {e}")
         logger.error(traceback.format_exc())
 
-    # Initialize HuggingFace model preloading if available
+    # Initialize HuggingFace model preloading with platform optimizations
     if preload_model_in_background is not None:
         try:
-            preload_model_in_background()
-            logger.info("Started preloading HuggingFace model")
+            # Select an appropriate small model for the platform
+            if device == "cuda":
+                default_model = "google/gemma-3-1b-it"  # Good for CUDA
+            elif device == "mps":
+                default_model = "microsoft/phi-2"  # Lightweight model better for MPS
+            else:
+                default_model = "microsoft/phi-1_5"  # Very small model for CPU
+                
+            preload_model_in_background(default_model)
+            logger.info(f"Started preloading model {default_model}")
         except Exception as e:
             logger.warning(f"Failed to preload HuggingFace model: {e}")
 
+    # Print startup complete message with platform info
+    logger.info(f"API server startup complete on {system_name}")
+    if is_container:
+        logger.info("Running in container mode")
+    if is_wsl:
+        logger.info("Running in Windows Subsystem for Linux")
+    
     yield  # Application runs here
 
-    # Cleanup logic (if needed)
+    # Cleanup logic
+    logger.info("Shutting down API server...")
+    
+    # Clean GPU memory before shutdown if using CUDA
+    if device == "cuda":
+        try:
+            gpu_manager.clean_gpu_memory()
+            logger.info("GPU memory cleaned")
+        except Exception as e:
+            logger.error(f"Error cleaning GPU memory: {e}")
 
 
 # Create the FastAPI app with the lifespan
@@ -558,8 +706,12 @@ async def upload_pdf(file: UploadFile = File(...)):
         # Connect to Milvus and set up collection
         from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
 
+        # Use environment variables for connection
+        milvus_host = os.getenv("MILVUS_HOST", "localhost")
+        milvus_port = os.getenv("MILVUS_PORT", "19530")
+
         # Make sure connection is established
-        connections.connect("default", host="localhost", port="19530")
+        connections.connect("default", host=milvus_host, port=milvus_port)
 
         # Check if collection exists and create if not
         if utility.has_collection(collection_name):
@@ -610,7 +762,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         vector_store = MilvusVectorStore(
             embedding_function=embeddings_model,
             collection_name=collection_name,
-            connection_args={"host": "localhost", "port": "19530"},
+            connection_args={"host": milvus_host, "port": milvus_port},
             text_field="metadata"  # Using 'metadata' as the text field to match original schema
         )
 
@@ -1072,6 +1224,25 @@ def root_api():
     """Root API endpoint."""
     logger.info("Root API called")
     return {"message": "Please use /docs for swagger UI or /redoc for redocs"}
+
+
+@app.get("/api/platform")
+def platform_info():
+    """Get information about the platform and environment."""
+    # Get basic platform info
+    info = get_platform_info()
+    
+    # Add GPU information
+    gpu_manager = GPUManager()
+    info["gpu"] = gpu_manager.get_device_info()
+    
+    # Add model loading information
+    info["model_environment"] = get_model_loading_info()
+    
+    return {
+        "success": True,
+        "data": info
+    }
 
 
 if __name__ == "__main__":

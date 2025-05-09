@@ -83,32 +83,64 @@ class HuggingFaceRAG(BaseRAGModel):
     # When initializing the pipeline, use this configuration:
     def _initialize_model(self):
         try:
+            # First check if the model is already loaded in the cache
+            from ...utils.model_loader import get_cached_model
+            tokenizer, model = get_cached_model(self.model_id)
+
+            if model is not None and tokenizer is not None:
+                logger.info(f"Using cached model {self.model_id}")
+                self._model = model
+                return
+
             from transformers import AutoTokenizer, pipeline
+            import torch
+
+            # Import GPU manager for consistent device handling
+            from ...utils.gpu_manager import GPUManager
+            gpu_manager = GPUManager()
 
             # Clean GPU memory
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                import gc
-                gc.collect()
+            gpu_manager.clean_gpu_memory()
+
+            # Get the best device and appropriate dtype
+            device = "cpu" if self.force_cpu else gpu_manager.get_best_device()
+            dtype = gpu_manager.get_dtype_for_device(device)
 
             # Get available memory
-            if torch.cuda.is_available():
+            if device == "cuda":
                 free_memory = torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated(0)
                 logger.info(f"Available GPU memory: {free_memory / (1024 ** 2):.2f} MB")
 
-            # Use auto device mapping with memory constraints
+                # Calculate memory constraints based on the memory_fraction parameter
+                if self.memory_fraction < 1.0:
+                    max_memory = {0: f"{int(free_memory * self.memory_fraction)}B"}
+                    logger.info(
+                        f"Setting max memory to {self.memory_fraction * 100:.0f}% of available ({int(free_memory * self.memory_fraction / (1024 ** 2)):.0f} MB)")
+                else:
+                    max_memory = None
+            else:
+                logger.info(f"Using device: {device}")
+                max_memory = None
+
+            # Load model with appropriate parameters
+            logger.info(f"Loading model {self.model_id} on {device} with dtype {dtype}")
+
+            # Use pipeline for convenient setup
             self._model = pipeline(
                 "text-generation",
                 model=self.model_id,
                 model_kwargs={
-                    "torch_dtype": torch.float16,  # Use half precision
+                    "torch_dtype": dtype,
                     "low_cpu_mem_usage": True,
+                    # Only set device_map if using auto or if it's a specific device
+                    **({"device_map": "auto"} if device != "cpu" else {"device_map": None}),
+                    **({"max_memory": max_memory} if max_memory else {})
                 },
                 return_full_text=False,
-                device_map="auto",  # Let it decide the optimal mapping
                 trust_remote_code=True
             )
 
+            # Log actual device the model ended up on
             device_str = "CPU" if not hasattr(self._model, "device") else str(self._model.device)
             logger.info(f"Model loaded on device: {device_str}")
             print(f"Model {self.model_id} successfully loaded on {device_str}")
