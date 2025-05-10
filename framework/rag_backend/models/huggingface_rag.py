@@ -1,4 +1,5 @@
 # framework/rag_backend/models/huggingface_rag.py
+
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ class HuggingFaceRAG(BaseRAGModel):
 
     def __init__(
             self,
-            model_id: str = "google/gemma-3-1b-it",
+            model_id: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0",  # Using a much smaller default model
             max_new_tokens: int = 1000,
             temperature: float = 0.7,
             top_p: float = 0.95,
@@ -80,7 +81,6 @@ class HuggingFaceRAG(BaseRAGModel):
         except Exception as e:
             logger.warning(f"Error cleaning GPU memory: {e}")
 
-    # When initializing the pipeline, use this configuration:
     def _initialize_model(self):
         try:
             # First check if the model is already loaded in the cache
@@ -102,43 +102,73 @@ class HuggingFaceRAG(BaseRAGModel):
             # Clean GPU memory
             gpu_manager.clean_gpu_memory()
 
-            # Get the best device and appropriate dtype
+            # Get the best device
             device = "cpu" if self.force_cpu else gpu_manager.get_best_device()
-            dtype = gpu_manager.get_dtype_for_device(device)
 
-            # Get available memory
+            # Check available GPU memory and switch to CPU if it's less than 2GB
             if device == "cuda":
                 free_memory = torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_allocated(0)
-                logger.info(f"Available GPU memory: {free_memory / (1024 ** 2):.2f} MB")
+                free_memory_gb = free_memory / (1024 ** 3)
+                logger.info(f"Available GPU memory: {free_memory_gb:.2f} GB")
 
-                # Calculate memory constraints based on the memory_fraction parameter
-                if self.memory_fraction < 1.0:
-                    max_memory = {0: f"{int(free_memory * self.memory_fraction)}B"}
-                    logger.info(
-                        f"Setting max memory to {self.memory_fraction * 100:.0f}% of available ({int(free_memory * self.memory_fraction / (1024 ** 2)):.0f} MB)")
-                else:
-                    max_memory = None
-            else:
-                logger.info(f"Using device: {device}")
-                max_memory = None
+                if free_memory_gb < 2.0:
+                    logger.warning(f"Less than 2GB of GPU memory available ({free_memory_gb:.2f}GB). Switching to CPU.")
+                    device = "cpu"
+                    self.force_cpu = True
 
-            # Load model with appropriate parameters
-            logger.info(f"Loading model {self.model_id} on {device} with dtype {dtype}")
+            # Create pipeline kwargs based on device
+            pipeline_kwargs = {
+                "model": self.model_id,
+                "return_full_text": False,
+                "trust_remote_code": True,
+            }
 
-            # Use pipeline for convenient setup
-            self._model = pipeline(
-                "text-generation",
-                model=self.model_id,
-                model_kwargs={
-                    "torch_dtype": dtype,
+            model_kwargs = {}
+
+            # Configure model based on device
+            if device == "cuda" and not self.force_cpu:
+                # GPU configuration
+                model_kwargs = {
+                    "torch_dtype": torch.float16,  # Use fp16 for memory efficiency
                     "low_cpu_mem_usage": True,
-                    # Only set device_map if using auto or if it's a specific device
-                    **({"device_map": "auto"} if device != "cpu" else {"device_map": None}),
-                    **({"max_memory": max_memory} if max_memory else {})
-                },
-                return_full_text=False,
-                trust_remote_code=True
-            )
+                }
+
+                # Simple approach - don't set max_memory/device_map to avoid disk offloading issues
+                pipeline_kwargs["model_kwargs"] = model_kwargs
+                pipeline_kwargs["device"] = 0  # Use first GPU
+            elif device == "mps":
+                # MPS configuration (Apple Silicon)
+                model_kwargs = {
+                    "torch_dtype": torch.float16,
+                    "low_cpu_mem_usage": True,
+                }
+                pipeline_kwargs["model_kwargs"] = model_kwargs
+                pipeline_kwargs["device"] = "mps"
+            else:
+                # CPU configuration
+                model_kwargs = {
+                    "low_cpu_mem_usage": True,
+                }
+                pipeline_kwargs["model_kwargs"] = model_kwargs
+                pipeline_kwargs["device"] = -1  # CPU
+
+            # Log configuration
+            logger.info(f"Loading model {self.model_id} on {device}")
+            logger.info(f"Pipeline configuration: {pipeline_kwargs}")
+
+            # Create the pipeline with proper configuration
+            try:
+                self._model = pipeline("text-generation", **pipeline_kwargs)
+            except ValueError as e:
+                # Handle specific error about disk offloading
+                if "offload the whole model to the disk" in str(e):
+                    logger.warning("Model too large for GPU memory. Falling back to CPU.")
+                    # Fall back to CPU
+                    pipeline_kwargs["model_kwargs"] = {"low_cpu_mem_usage": True}
+                    pipeline_kwargs["device"] = -1
+                    self._model = pipeline("text-generation", **pipeline_kwargs)
+                else:
+                    raise
 
             # Log actual device the model ended up on
             device_str = "CPU" if not hasattr(self._model, "device") else str(self._model.device)
@@ -311,10 +341,12 @@ IMPORTANT: Return ONLY valid JSON. No other text.
             "model_id": {
                 "type": "string",
                 "description": "HuggingFace model identifier",
-                "default": "google/gemma-3-1b-it",
+                "default": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
                 "required": True,
-                "examples": ["google/gemma-3-1b-it", "mistralai/Mistral-7B-v0.1", "google/flan-t5-xl",
-                             "TinyLlama/TinyLlama-1.1B-Chat-v1.0"]
+                "examples": ["TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+                             "distilbert/distilgpt2",
+                             "microsoft/phi-1_5",
+                             "facebook/opt-125m"]
             },
             "max_new_tokens": {
                 "type": "number",
@@ -346,12 +378,6 @@ IMPORTANT: Return ONLY valid JSON. No other text.
                 "default": 40,
                 "min": 1,
                 "max": 100,
-                "required": False
-            },
-            "use_quantization": {
-                "type": "boolean",
-                "description": "Use quantization to reduce GPU memory usage",
-                "default": True,
                 "required": False
             },
             "force_cpu": {
