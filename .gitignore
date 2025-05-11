@@ -8,3 +8,4 @@ __pycache__/
 .env
 rag_model.log
 claude_rag_model.log
+**/.claude/settings.local.json
