@@ -1,4 +1,4 @@
-version: '3'
+version: '3.8'
 
 services:
   app:
@@ -13,6 +13,9 @@ services:
       - MILVUS_HOST=host.docker.internal
       - MILVUS_PORT=19530
       - DOCKER_CONTAINER=1
+      - CUDA_VISIBLE_DEVICES=all
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
       - ./framework:/app/framework
       - ./test_cases:/app/test_cases
@@ -26,6 +29,14 @@ services:
       start_period: 30s
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
 
 volumes:
   model_cache:
+    driver: local

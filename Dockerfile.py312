@@ -1,16 +1,35 @@
-FROM python:3.12-slim
+# Use NVIDIA CUDA base image with Python 3.12
+FROM nvidia/cuda:12.1.1-cudnn8-devel-ubuntu22.04
 
 # Set environment variables
+ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
 ENV PIP_DEFAULT_TIMEOUT=300
 
+# CUDA environment variables
+ENV CUDA_HOME=/usr/local/cuda
+ENV PATH=$CUDA_HOME/bin:$PATH
+ENV LD_LIBRARY_PATH=$CUDA_HOME/lib64:$LD_LIBRARY_PATH
+
+# NVIDIA container runtime
+ENV NVIDIA_VISIBLE_DEVICES=all
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
 # Set working directory
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install Python 3.12 from deadsnakes PPA
+RUN apt-get update && apt-get install -y \
+    software-properties-common \
+    && add-apt-repository ppa:deadsnakes/ppa \
+    && apt-get update \
+    && apt-get install -y \
+    python3.12 \
+    python3.12-dev \
+    python3.12-venv \
+    python3-pip \
     build-essential \
     curl \
     git \
@@ -20,73 +39,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
+# Install pip for Python 3.12
+RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.12
+
+# Make Python 3.12 the default
+RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.12 1
+RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1
+
+# Upgrade pip
+RUN python -m pip install --upgrade pip setuptools wheel typing-extensions
+
 # Create directories for model caching and data
 RUN mkdir -p /app/data /app/models /app/cache /app/test_cases
 
-# Create a typing compatibility layer
-COPY <<EOF /app/typing_patch.py
-"""Compatibility layer for typing"""
-# Re-export Self directly from typing
-# This file gets imported instead of typing when patching imports
-from typing import Self, TypeAlias, TypeGuard, Unpack, NotRequired, Required, Protocol
-# Re-export everything else from typing to avoid import issues
-from typing import *
-EOF
-
-# Create the entrypoint script with the typing patch
-COPY <<EOF /app/entrypoint.sh
-#!/bin/bash
-echo "Setting up import hooks for typing compatibility..."
-# Create .pth file to add the current directory to Python's path
-echo "/app" > /usr/local/lib/python3.12/site-packages/app.pth
-# Patch Python's import system to use our typing_patch.py for 'typing' imports
-cat > /usr/local/lib/python3.12/site-packages/typing_patch.pth << 'PTHEOF'
-import sys, os
-if sys.version_info >= (3, 12):
-    class ImportFixer:
-        def find_spec(self, fullname, path, target=None):
-            if fullname == 'typing':
-                import importlib.util
-                spec = importlib.util.find_spec('typing')
-                return spec
-            return None
-        def exec_module(self, module):
-            if module.__name__ == 'typing':
-                # Make sure Self is definitely available
-                if not hasattr(module, 'Self'):
-                    from typing_extensions import Self
-                    module.Self = Self
-    sys.meta_path.insert(0, ImportFixer())
-PTHEOF
-
-echo "Starting API server..."
-exec uvicorn api_server:app --host 0.0.0.0 --port 8000
-EOF
-
-# Make entrypoint script executable
-RUN chmod +x /app/entrypoint.sh
+# Install PyTorch with CUDA support first
+RUN pip install torch==2.3.0+cu121 torchvision==0.18.0+cu121 torchaudio==2.3.0+cu121 \
+    --index-url https://download.pytorch.org/whl/cu121
 
 # Copy requirements file
-COPY requirements.txt .
+COPY requirements-docker.txt .
 
-# Create a CPU-only requirements file
-RUN cat requirements.txt | grep -v -E 'auto-gptq|bitsandbytes|optimum|pywin32' > requirements_cpu.txt
+# Install most packages first
+RUN pip install --no-cache-dir -r requirements-docker.txt
 
-# Upgrade pip and install dependencies
-RUN pip install --upgrade pip setuptools wheel typing-extensions
-
-# First install base numpy and PyTorch CPU-only version
-RUN pip install --no-cache-dir numpy==1.26.0 && \
-    pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
-    torch==2.3.0+cpu \
-    torchvision==0.18.0+cpu \
-    torchaudio==2.3.0+cpu
-
-# Install accelerate without dependencies (to avoid CUDA requirements)
-RUN pip install --no-cache-dir accelerate==1.6.0 --no-deps
-
-# Install remaining packages, skipping on errors
-RUN pip install --no-cache-dir -r requirements_cpu.txt || echo "Some packages couldn't be installed, continuing anyway"
+# Try to install auto-gptq separately (optional)
+RUN pip install auto-gptq --index-url https://huggingface.github.io/autogptq-index/whl/cu121/ || \
+    echo "Warning: auto-gptq installation failed, continuing without it"
 
 # Copy application code
 COPY . .
@@ -99,4 +77,4 @@ RUN mkdir -p /root/.config/llm_framework && \
 EXPOSE 8000
 
 # Command to run the application
-CMD ["/app/entrypoint.sh"]
+CMD ["uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,17 @@
+# Minimal CUDA test Dockerfile
+FROM nvidia/cuda:12.1.1-runtime-ubuntu22.04
+
+# Install Python
+RUN apt-get update && apt-get install -y \
+    python3 \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install PyTorch with CUDA
+RUN pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# Copy test script
+COPY test_torch.py /test_torch.py
+
+# Command to run the test
+CMD ["python3", "/test_torch.py"]

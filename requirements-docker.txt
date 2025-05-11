@@ -12,7 +12,7 @@ langchain-community==0.3.21
 langchain-core==0.3.55
 langchain-milvus==0.1.9
 langchain-text-splitters==0.3.8
-langchain-huggingface>=0.0.2  # Explicit import for the HuggingFace embeddings
+langchain-huggingface>=0.0.2
 anthropic==0.50.0
 google-generativeai==0.8.5
 
@@ -20,7 +20,7 @@ google-generativeai==0.8.5
 pymilvus==2.5.6
 
 # Data processing
-numpy==2.2.5
+numpy==1.26.2  # Updated to match langchain-community requirement
 pandas==2.2.3
 scikit-learn==1.6.1
 scipy==1.15.2
@@ -31,17 +31,10 @@ PyMuPDF==1.25.5
 beautifulsoup4==4.12.2
 lxml>=4.9.3
 
-# PyTorch - without version specifiers to adapt to the container environment
-# Using PyTorch base image, so no need to specify versions
-torch
-torchvision
-torchaudio
-
 # GPU optimization
 accelerate==1.6.0
 bitsandbytes>=0.43.0
 optimum>=1.16.0
-auto-gptq>=0.5.0
 
 # Transformers and models
 transformers==4.51.3
@@ -60,3 +53,4 @@ jsonschema>=4.17.0
 typing-extensions>=4.5.0
 tenacity>=8.2.0
 packaging>=23.0.0
+psutil>=5.9.0  # For memory detection in container_utils
