@@ -10,21 +10,22 @@ services:
       - "8000:8000"
     environment:
       - PYTHONUNBUFFERED=1
-      - MILVUS_HOST=milvus-standalone
+      - MILVUS_HOST=host.docker.internal
       - MILVUS_PORT=19530
       - DOCKER_CONTAINER=1
     volumes:
       - ./framework:/app/framework
       - ./test_cases:/app/test_cases
       - model_cache:/app/cache
-    networks:
-      - bridge
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/docs"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   model_cache:
-
-networks:
-  bridge:
-    external: true
-    name: bridge

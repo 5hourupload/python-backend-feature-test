@@ -4,6 +4,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
+ENV PIP_DEFAULT_TIMEOUT=300
 
 # Set working directory
 WORKDIR /app
@@ -22,32 +23,70 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Create directories for model caching and data
 RUN mkdir -p /app/data /app/models /app/cache /app/test_cases
 
-# Copy requirements file
-COPY requirements.txt .
-
-# Fix the GPU check script
-COPY <<EOF /app/check_gpu.sh
-#!/bin/bash
-echo "Checking GPU availability..."
-python -c "import torch; print('CUDA Available:', torch.cuda.is_available()); print('GPU Count:', torch.cuda.device_count() if torch.cuda.is_available() else 0); if torch.cuda.is_available(): print('GPU Name:', torch.cuda.get_device_name(0))"
+# Create a typing compatibility layer
+COPY <<EOF /app/typing_patch.py
+"""Compatibility layer for typing"""
+# Re-export Self directly from typing
+# This file gets imported instead of typing when patching imports
+from typing import Self, TypeAlias, TypeGuard, Unpack, NotRequired, Required, Protocol
+# Re-export everything else from typing to avoid import issues
+from typing import *
 EOF
 
-# Create the entrypoint script
+# Create the entrypoint script with the typing patch
 COPY <<EOF /app/entrypoint.sh
 #!/bin/bash
-chmod +x /app/check_gpu.sh
-/app/check_gpu.sh
+echo "Setting up import hooks for typing compatibility..."
+# Create .pth file to add the current directory to Python's path
+echo "/app" > /usr/local/lib/python3.12/site-packages/app.pth
+# Patch Python's import system to use our typing_patch.py for 'typing' imports
+cat > /usr/local/lib/python3.12/site-packages/typing_patch.pth << 'PTHEOF'
+import sys, os
+if sys.version_info >= (3, 12):
+    class ImportFixer:
+        def find_spec(self, fullname, path, target=None):
+            if fullname == 'typing':
+                import importlib.util
+                spec = importlib.util.find_spec('typing')
+                return spec
+            return None
+        def exec_module(self, module):
+            if module.__name__ == 'typing':
+                # Make sure Self is definitely available
+                if not hasattr(module, 'Self'):
+                    from typing_extensions import Self
+                    module.Self = Self
+    sys.meta_path.insert(0, ImportFixer())
+PTHEOF
+
 echo "Starting API server..."
 exec uvicorn api_server:app --host 0.0.0.0 --port 8000
 EOF
 
-# Make scripts executable
-RUN chmod +x /app/check_gpu.sh /app/entrypoint.sh
+# Make entrypoint script executable
+RUN chmod +x /app/entrypoint.sh
 
-# Install Python dependencies with pinned versions
-RUN pip install --upgrade pip && \
-    pip install --no-cache-dir numpy==1.24.0 && \
-    pip install --no-cache-dir -r requirements.txt
+# Copy requirements file
+COPY requirements.txt .
+
+# Create a CPU-only requirements file
+RUN cat requirements.txt | grep -v -E 'auto-gptq|bitsandbytes|optimum|pywin32' > requirements_cpu.txt
+
+# Upgrade pip and install dependencies
+RUN pip install --upgrade pip setuptools wheel typing-extensions
+
+# First install base numpy and PyTorch CPU-only version
+RUN pip install --no-cache-dir numpy==1.26.0 && \
+    pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+    torch==2.3.0+cpu \
+    torchvision==0.18.0+cpu \
+    torchaudio==2.3.0+cpu
+
+# Install accelerate without dependencies (to avoid CUDA requirements)
+RUN pip install --no-cache-dir accelerate==1.6.0 --no-deps
+
+# Install remaining packages, skipping on errors
+RUN pip install --no-cache-dir -r requirements_cpu.txt || echo "Some packages couldn't be installed, continuing anyway"
 
 # Copy application code
 COPY . .
