@@ -16,7 +16,7 @@ A comprehensive Python framework for evaluating Large Language Models (LLMs) and
 
 ## Prerequisites
 
-- Python 3.12 (recommended) or Python 3.8+
+- Python 3.12 
 - pip (Python package installer) or conda
 - Docker (optional, for containerized deployment)
 - CUDA-compatible GPU (optional, for acceleration)
