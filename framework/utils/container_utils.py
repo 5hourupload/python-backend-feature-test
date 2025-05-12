@@ -82,6 +82,7 @@ def is_windows_subsystem_for_linux() -> bool:
     return False
 
 
+# Update in framework/utils/container_utils.py
 def get_service_host(service_name: str, default_host: str = "localhost") -> str:
     """
     Get the host for a service, with container awareness.
@@ -95,13 +96,42 @@ def get_service_host(service_name: str, default_host: str = "localhost") -> str:
         The host to use for connecting to the service
     """
     if is_in_container():
+        # First try environment variable (highest priority)
+        env_var = f"{service_name.upper()}_HOST"
+        if os.environ.get(env_var):
+            host = os.environ.get(env_var)
+            logger.info(f"Using {service_name} host from environment: {host}")
+            return host
+
         try:
-            # Try to resolve the service name
+            # Try to resolve the service name using socket
+            import socket
             socket.gethostbyname(service_name)
             logger.info(f"Resolved service '{service_name}' inside container network")
             return service_name
         except socket.gaierror:
+            # Try common Docker DNS patterns
+            docker_hosts = [
+                service_name,  # Standard service name
+                f"{service_name}_1",  # Docker Compose legacy format
+                f"{service_name}-service",  # Kubernetes-style service name
+                "host.docker.internal"  # Special hostname for host machine
+            ]
+
+            for host in docker_hosts:
+                try:
+                    socket.gethostbyname(host)
+                    logger.info(f"Resolved Docker service '{host}' for {service_name}")
+                    return host
+                except socket.gaierror:
+                    continue
+
             logger.warning(f"Could not resolve service '{service_name}' inside container")
+
+            # For Milvus specifically, try host.docker.internal as a fallback
+            if service_name.lower() == "milvus":
+                logger.info(f"Using host.docker.internal as fallback for Milvus in container")
+                return "host.docker.internal"
 
     # Fall back to environment variable or default
     return os.environ.get(f"{service_name.upper()}_HOST", default_host)

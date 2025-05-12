@@ -21,9 +21,9 @@ import aiohttp
 
 # Import platform-aware utilities
 from framework.utils.container_utils import (
-    is_in_container, 
-    set_environment_variables, 
-    get_platform_info, 
+    is_in_container,
+    set_environment_variables,
+    get_platform_info,
     is_windows_subsystem_for_linux
 )
 from framework.utils.gpu_manager import GPUManager
@@ -47,7 +47,6 @@ from framework.utils.model_loader import preload_model_in_background, get_model_
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
 
 # Initialize platform-specific environment
 # Detect platform and environment
@@ -78,8 +77,6 @@ if logger.level <= logging.INFO:
     except Exception as e:
         logger.error(f"Error running GPU diagnostics: {e}")
         logger.error(traceback.format_exc())
-
-
 
 # working import path for the MilvusVectorStore
 try:
@@ -128,10 +125,10 @@ def get_embeddings_model():
             # Use GPUManager for consistent device selection across the application
             gpu_manager = GPUManager()
             device = gpu_manager.get_best_device()
-            
+
             # Get basic model info for logging
             device_info = gpu_manager.get_device_info()
-            
+
             # Log device selection
             if device == "cuda":
                 logger.info(f"CUDA is available. Found {device_info.get('device_count', 0)} CUDA device(s).")
@@ -140,25 +137,15 @@ def get_embeddings_model():
                 logger.info("Using MPS (Metal Performance Shaders) for Apple Silicon")
             else:
                 logger.warning("No GPU detected. Using CPU for embeddings (this will be slower)")
-            
+
             # Get models directory from container_utils for consistent cache location
             from framework.utils.container_utils import get_models_dir
             models_dir = get_models_dir()
             cache_dir = os.path.join(models_dir, "embeddings")
-            
-            # Create settings based on the platform
+
+            # Create model_kwargs based on the platform - fix the issue by removing torch_dtype
             model_kwargs = {"device": device}
-            
-            # Add platform-specific optimizations
-            if device == "cuda":
-                if is_container:
-                    # Container-specific settings for CUDA
-                    import torch
-                    model_kwargs["torch_dtype"] = torch.float16  # Use FP16 for memory efficiency
-                elif is_wsl:
-                    # WSL-specific settings
-                    pass
-                
+
             # Initialize the embeddings model with platform-specific settings
             embeddings_model = HuggingFaceEmbeddings(
                 model_name="all-mpnet-base-v2",
@@ -166,10 +153,10 @@ def get_embeddings_model():
                 encode_kwargs={"normalize_embeddings": True},
                 cache_folder=cache_dir
             )
-            
+
             logger.info(f"Initialized embeddings model on {device}")
             logger.info(f"Using cache directory: {cache_dir}")
-            
+
         except Exception as e:
             logger.error(f"Failed to initialize embeddings model: {e}")
             logger.error(traceback.format_exc())
@@ -292,7 +279,7 @@ async def lifespan(app: FastAPI):
     gpu_manager = GPUManager()
     device = gpu_manager.get_best_device()
     logger.info(f"GPU Manager initialized - Best device: {device}")
-    
+
     # Run comprehensive GPU diagnostics and log results
     try:
         gpu_diagnostics = gpu_manager.run_diagnostics()
@@ -301,14 +288,14 @@ async def lifespan(app: FastAPI):
             logger.info(f"Detected {len(gpu_hardware)} GPU(s):")
             for i, gpu in enumerate(gpu_hardware):
                 gpu_name = gpu.get('name', 'Unknown')
-                logger.info(f"  GPU {i+1}: {gpu_name}")
-        
+                logger.info(f"  GPU {i + 1}: {gpu_name}")
+
         # Log memory usage if CUDA is available
         if device == "cuda":
             gpu_manager.log_memory_usage()
     except Exception as e:
         logger.error(f"Error running GPU diagnostics: {e}")
-    
+
     # Get model loading environment information
     try:
         model_env = get_model_loading_info()
@@ -316,7 +303,7 @@ async def lifespan(app: FastAPI):
         logger.info(f"Available disk space: {model_env.get('available_disk_gb')} GB")
     except Exception as e:
         logger.error(f"Error getting model loading info: {e}")
-    
+
     # Initialize Milvus collection with platform-aware host resolution
     try:
         vector_store = init_milvus_collection()
@@ -344,19 +331,19 @@ async def lifespan(app: FastAPI):
         try:
             # Use dynamic memory detection to select appropriate model
             from framework.utils.model_loader import get_gpu_memory_info, get_system_memory_info
-            
+
             gpu_memory = get_gpu_memory_info()
             system_memory = get_system_memory_info()
-            
+
             # Choose model based on available memory
             if device == "cuda":
                 # Select model based on GPU memory
                 gpu_memory_gb = 0
                 if gpu_memory and "devices" in gpu_memory and 0 in gpu_memory["devices"]:
                     gpu_memory_gb = gpu_memory["devices"][0].get("free_gb", 0)
-                
+
                 logger.info(f"Detected {gpu_memory_gb}GB of available GPU memory")
-                
+
                 # Select model based on available VRAM
                 if gpu_memory_gb > 24:
                     default_model = "meta-llama/Llama-2-13b-chat-hf"  # Larger model for high-end GPUs
@@ -366,7 +353,7 @@ async def lifespan(app: FastAPI):
                     default_model = "microsoft/phi-2"  # Smaller model for 6-8GB cards
                 else:
                     default_model = "microsoft/phi-1_5"  # Very small model for 4GB or less
-                    
+
                 logger.info(f"Selected model {default_model} based on {gpu_memory_gb}GB GPU memory")
             elif device == "mps":
                 # Apple Silicon typically has shared memory, so we're conservative
@@ -374,14 +361,14 @@ async def lifespan(app: FastAPI):
             else:
                 # CPU selection based on system memory
                 sys_memory_gb = system_memory.get("available_gb", 8)
-                
+
                 if sys_memory_gb > 32:
                     default_model = "microsoft/phi-2"  # Can use larger model on high-memory systems
                 else:
                     default_model = "microsoft/phi-1_5"  # Very small model for low-memory systems
-                    
+
                 logger.info(f"Selected model {default_model} based on {sys_memory_gb}GB system memory")
-                
+
             preload_model_in_background(default_model)
             logger.info(f"Started preloading model {default_model}")
         except Exception as e:
@@ -393,12 +380,12 @@ async def lifespan(app: FastAPI):
         logger.info("Running in container mode")
     if is_wsl:
         logger.info("Running in Windows Subsystem for Linux")
-    
+
     yield  # Application runs here
 
     # Cleanup logic
     logger.info("Shutting down API server...")
-    
+
     # Clean GPU memory before shutdown if using CUDA
     if device == "cuda":
         try:
@@ -1263,14 +1250,14 @@ def platform_info():
     """Get information about the platform and environment."""
     # Get basic platform info
     info = get_platform_info()
-    
+
     # Add GPU information
     gpu_manager = GPUManager()
     info["gpu"] = gpu_manager.get_device_info()
-    
+
     # Add model loading information
     info["model_environment"] = get_model_loading_info()
-    
+
     return {
         "success": True,
         "data": info
@@ -1282,34 +1269,34 @@ def debug_gpu():
     """Get detailed GPU diagnostic information."""
     try:
         import torch
-        
+
         # Get GPU information using our utilities
         gpu_info = get_gpu_info()
-        
+
         # Get model loading environment info
         model_env = get_model_loading_info()
-        
+
         # Add PyTorch-specific info
         pytorch_info = {
             "cuda_available": torch.cuda.is_available(),
             "version": torch.__version__,
             "cuda_version": torch.version.cuda if hasattr(torch.version, 'cuda') else None
         }
-        
+
         if torch.cuda.is_available():
             cuda_info = {
                 "device_count": torch.cuda.device_count(),
                 "devices": [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
                 "current_device": torch.cuda.current_device(),
-                "memory_allocated_mb": torch.cuda.memory_allocated() / (1024**2),
-                "memory_reserved_mb": torch.cuda.memory_reserved() / (1024**2)
+                "memory_allocated_mb": torch.cuda.memory_allocated() / (1024 ** 2),
+                "memory_reserved_mb": torch.cuda.memory_reserved() / (1024 ** 2)
             }
             pytorch_info["cuda"] = cuda_info
-            
+
         # Check cached models
         from framework.utils.model_loader import _model_cache
         cached_models = list(_model_cache.keys()) if _model_cache else []
-            
+
         return {
             "success": True,
             "gpu_info": gpu_info,

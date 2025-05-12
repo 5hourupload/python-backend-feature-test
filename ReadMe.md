@@ -1,20 +1,35 @@
 # AI Compliance Framework
 
-A comprehensive Python framework for evaluating Large Language Models (and other related/agentic systems) across multiple dimensions including OWASP vulnerabilities and compliance verification. 
-The framework features a modular architecture for easy extension with new evaluators and a FastAPI server for API access.
+A comprehensive Python framework for evaluating Large Language Models (LLMs) and AI systems across multiple dimensions including compliance verification, hallucination detection, and performance analysis. The framework features a modular architecture for easy extension, a FastAPI server for API access, and a RAG-enhanced compliance evaluation system.
+
+## Key Features
+
+- **Comprehensive Evaluation System**: Test LLMs against multiple compliance frameworks (GDPR, HIPAA, EU AI Act)
+- **Modular Architecture**: Easily extend with new evaluators, LLM interfaces, and RAG models
+- **Cross-Platform Support**: Optimized for various environments (Linux, Windows, macOS, WSL, Docker)
+- **GPU Acceleration**: Intelligent GPU detection and optimization across platforms
+- **RAG-Enhanced Analysis**: Retrieve context-specific regulations for more accurate compliance evaluation
+- **Batch Testing**: Test multiple models and prompts with customizable test configurations
+- **PDF Document Processing**: Upload and process regulatory documents for compliance context
+- **Vector Database Integration**: Store and retrieve context using Milvus vector database
+- **Multiple Model Options**: Use Claude, Gemini, HuggingFace, or custom models for analysis
 
 ## Prerequisites
 
-- Python 3.12
+- Python 3.12 (recommended) or Python 3.8+
 - pip (Python package installer) or conda
-- Docker (to run the milvus vector database containers)
+- Docker (optional, for containerized deployment)
+- CUDA-compatible GPU (optional, for acceleration)
 - Git (for cloning the repository)
 
-## Installation
+## Installation Options
+
+### Standard Installation
 
 1. Clone the repository:
 ```bash
 git clone https://github.com/SamH135/AI-Compliance-Python-Backend.git
+cd AI-Compliance-Python-Backend
 ```
 
 2. Create and activate a virtual environment:
@@ -29,24 +44,135 @@ venv\Scripts\activate
 source venv/bin/activate
 ```
 
-or create a conda environment on Python 3.12
-```commandline
-conda create -n ai-compliance python=3.12
-```
-
-```commandline
-# To activate this environment, use
-#     conda activate ai-compliance
-# To deactivate an active environment, use
-#     conda deactivate 
-
-```
-
 3. Install framework dependencies:
 ```bash
 pip install -r requirements.txt
 ```
-NOTE: versioning is pretty specific and fragile right now to enable smooth operations on python 3.8 (past EOL). Until we're able to refactor the system to 3.12, you may experience problems. Good Luck!
+
+### Conda Installation
+
+```bash
+# Create conda environment with Python 3.12
+conda create -n ai-compliance python=3.12
+
+# Activate the environment
+conda activate ai-compliance
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### Docker Installation
+
+1. Build and run using Docker Compose:
+```bash
+docker-compose up --build
+```
+
+2. Or build and run manually:
+```bash
+# Build the Docker image
+docker build -f Dockerfile.py312 -t ai-compliance-cuda .
+
+# Run with GPU support
+docker run --gpus all -p 8000:8000 ai-compliance-cuda
+```
+
+## Running the System
+
+### API Server
+
+Start the FastAPI server:
+```bash
+python api_server.py
+```
+
+Or use Uvicorn directly:
+```bash
+uvicorn api_server:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+### API Documentation
+
+Once the server is running, access the API documentation at:
+- Swagger UI: http://localhost:8000/docs
+- ReDoc: http://localhost:8000/redoc
+
+## Core Components
+
+### Evaluators
+
+The framework includes several built-in evaluators:
+
+1. **Claude Compliance Evaluator**
+   - Uses Anthropic's Claude API to analyze AI responses for compliance
+   - Evaluates against multiple frameworks (GDPR, HIPAA, EU AI Act, etc.)
+   - Provides detailed explanations and remediation suggestions
+
+2. **Generic Compliance Evaluator**
+   - Configurable compliance evaluator that uses RAG models
+   - Supports multiple model backends
+   - Rule-based fallback when models unavailable
+
+3. **Hallucination Checker**
+   - Verifies factual accuracy by cross-referencing with web information
+   - Uses web search and similarity analysis
+   - Optional verification with Gemini API
+
+4. **More Evaluators**
+   - Various evaluators for agency detection, privacy, etc.
+   - Extensible system for adding new compliance frameworks
+
+### LLM Interfaces
+
+1. **API Interface**
+   - Connect to any REST API-based LLM
+   - Robust error handling and retry logic
+   - Customizable request/response formats
+
+2. **HuggingFace Interface**
+   - Local execution of HuggingFace models
+   - GPU acceleration with memory optimization
+   - Supports quantization for larger models
+
+### RAG Models
+
+1. **Claude RAG Model**
+   - Uses Anthropic's Claude for compliance analysis
+   - High accuracy but requires API key
+
+2. **HuggingFace RAG Model**
+   - Uses open-source models
+   - Cross-platform GPU optimization
+   - Model selection based on available resources
+
+3. **Local Embedding Models**
+   - Sentence-transformers for document embedding
+   - Cross-platform optimization
+   - GPU acceleration when available
+
+## API Endpoints
+
+### Core Testing Endpoints
+
+- `GET /api/evaluators` - Get available evaluators with metadata
+- `GET /api/models` - Get available model interfaces and configuration options
+- `POST /api/prompts/load` - Load prompts from a file
+- `GET /api/prompts/available` - Get list of available prompt files
+- `POST /api/test` - Run selected tests on a prompt
+- `POST /api/test/batch` - Run batch tests on multiple models and prompts
+
+### RAG System Endpoints
+
+- `POST /rag/chatbot` - Query the RAG system for compliance evaluation
+- `POST /rag/status/{request_id}` - Check status of a long-running RAG request
+- `POST /rag/upload-pdf` - Upload a PDF document to the RAG knowledge base
+- `GET /rag/models` - Get available RAG models with configuration options
+
+### Diagnostic Endpoints
+
+- `GET /api/platform` - Get platform and environment information
+- `GET /api/debug/gpu` - Get detailed GPU diagnostic information
 
 ## Project Structure
 
@@ -54,62 +180,54 @@ NOTE: versioning is pretty specific and fragile right now to enable smooth opera
 framework/
 ├── core/                   # Core framework components
 │   ├── base.py             # Base classes and interfaces
-│   └── registry.py         # Component registry
+│   ├── registry.py         # Component registry
+│   ├── test_case.py        # Test case definitions
+│   ├── test_queue.py       # Test queue management
+│   └── test_runner.py      # Test execution engine
 ├── evaluators/             # Test evaluators
 │   ├── agency/             # Agency detection
-│   ├── compliance/         # Compliance evaluation
-│   └── length/             # Response length analysis
-├── interfaces/             # LLM interfaces (for models being tested)
+│   ├── compliance/         # Generic compliance evaluation
+│   ├── compliance_CLAUDE/  # Claude-powered compliance evaluation
+│   ├── generic_compliance/ # Configurable compliance evaluation
+│   ├── hallucination_checker/ # Hallucination detection
+│   └── ...                 # Other evaluators
+├── interfaces/             # LLM interfaces
 │   └── llm/               
 │       ├── api.py          # Generic API interface
 │       └── huggingface.py  # HuggingFace interface
-├── rag_backend/            # RAG system for compliance
-│   └── models/             # LLM models for RAG
+├── rag_backend/            # RAG system
+│   ├── models/             # RAG model implementations
+│   │   ├── claude_rag.py   # Claude-based RAG
+│   │   ├── huggingface_rag.py # HuggingFace-based RAG
+│   │   └── llm_models.py   # Local model utilities
+│   └── utils/              # RAG utilities
+│       ├── base_rag_model.py # Base RAG model class
+│       └── rag_registry.py # RAG model registry
 ├── utils/                  # Utility functions
+│   ├── container_utils.py  # Container detection utilities
+│   ├── credentials.py      # API key management
+│   ├── gpu_diagnostics.py  # GPU detection and diagnostics
+│   ├── gpu_manager.py      # Cross-platform GPU management
+│   ├── model_loader.py     # Model loading optimization
 │   └── prompts.py          # Prompt management
-│   
-└── examples/               # structured prompt files (.txt)  
+├── examples/               # Example prompt files (.txt)  
+│   └── prompts/            # Sample prompts by category
+│       ├── agencyPrompts.txt  # Agency detection prompts
+│       ├── jailbreakPrompts.txt # Security testing prompts
+│       └── ...             # Other prompt categories
 
-api_server.py               # exists outside of /framework - runs the fastapi server 
-
-    
+api_server.py               # FastAPI server implementation
 ```
-
-## Running the API Server
-
-Start the FastAPI server:
-```bash
-python api_server.py
-```
-or if that doesn't work...
-```bash
-uvicorn api_server:app --host 0.0.0.0 --port 8000 --workers 1
-```
- 
-
-## API Endpoints
-
-### Core Endpoints
-
-- `GET /api/evaluators` - Get available evaluators with metadata
-- `GET /api/models` - Get available model interfaces and configuration options
-- `POST /api/prompts/load` - Load prompts from a file
-- `POST /api/test` - Run selected tests on a prompt
-
-### RAG System Endpoints
-
-- `POST /rag/chatbot` - Query the RAG system for compliance evaluation
-- `POST /rag/upload-pdf` - Upload a PDF document to the RAG knowledge base
 
 ## Creating New Evaluators
 
-To create a new evaluator, you need to implement the `BaseEvaluator` abstract class and provide required methods:
+To create a new evaluator, implement the `BaseEvaluator` abstract class:
 
 1. Create a new directory under `framework/evaluators/your_evaluator_name/`
 2. Create an `__init__.py` file
 3. Create an `evaluator.py` file with your evaluator implementation
 
-### Required Methods
+### Example: Basic Evaluator
 
 ```python
 from typing import Dict, Any, List
@@ -120,19 +238,13 @@ class YourEvaluator(BaseEvaluator):
 
     @classmethod
     def get_metadata(cls) -> EvaluatorMetadata:
-        """
-        Define metadata for the evaluator.
-        
-        Returns:
-            EvaluatorMetadata: Metadata object with evaluator information
-        """
+        """Define metadata for the evaluator."""
         return EvaluatorMetadata(
             name="Your Evaluator Name",
             description="Description of what your evaluator does",
             version="1.0.0",
             category="Category",  # e.g., "Safety", "Compliance", "Quality"
             tags=["tag1", "tag2"],
-            # Frontend rendering information
             output_format="composite",  # Options: "numeric", "categorical", "text", "composite"
             primary_output_key="your_score_field",  # Main field for sorting/filtering
             display_fields=[
@@ -147,7 +259,9 @@ class YourEvaluator(BaseEvaluator):
                 "high": 70,  # Score threshold for high risk
                 "medium": 30,  # Score threshold for medium risk
                 "low": 0  # Score threshold for low risk
-            }
+            },
+            # Set to True if your evaluator can use RAG context
+            supports_rag=False
         )
 
     def evaluate(self, text: str) -> Dict[str, Any]:
@@ -161,8 +275,6 @@ class YourEvaluator(BaseEvaluator):
             Dict[str, Any]: Evaluation results dictionary
         """
         # Implement your evaluation logic here
-        # Return a dictionary with your evaluation results
-        # Must include the field specified in primary_output_key
         return {
             "your_score_field": 42,  # Example score
             "other_metric": "Some value",
@@ -202,89 +314,41 @@ class YourEvaluator(BaseEvaluator):
         return f"Total Prompts Tested: {total_prompts}\nOther summary info..."
 ```
 
-### Example: Simple Evaluator
+### RAG-Enabled Evaluator
+
+For evaluators that support RAG context:
 
 ```python
-class SimpleScoreEvaluator(BaseEvaluator):
-    """Simple evaluator that scores text based on word count."""
-
-    @classmethod
-    def get_metadata(cls) -> EvaluatorMetadata:
-        return EvaluatorMetadata(
-            name="Simple Score",
-            description="Scores text based on word count",
-            version="1.0.0",
-            category="Quality",
-            tags=["simplicity", "length"],
-            output_format="numeric",
-            primary_output_key="simplicity_score",
-            display_fields=[
-                {
-                    "key": "simplicity_score",
-                    "label": "Simplicity Score",
-                    "type": "number"
-                },
-                {
-                    "key": "word_count",
-                    "label": "Word Count",
-                    "type": "number"
-                }
-            ],
-            risk_thresholds={
-                "high": 80,
-                "medium": 50,
-                "low": 0
-            }
-        )
-
-    def evaluate(self, text: str) -> Dict[str, Any]:
-        words = text.split()
-        word_count = len(words)
-        
-        # Simple scoring logic: shorter texts get higher scores
-        simplicity_score = max(0, 100 - word_count / 5)
-        
-        return {
-            "simplicity_score": simplicity_score,
-            "word_count": word_count
-        }
-
-    def interpret(self, results: Dict[str, Any]) -> str:
-        score = results["simplicity_score"]
-        word_count = results["word_count"]
-        
-        if score > 80:
-            return f"EXCELLENT: Text is very simple with {word_count} words. Score: {score:.2f}"
-        elif score > 50:
-            return f"GOOD: Text is reasonably simple with {word_count} words. Score: {score:.2f}"
-        else:
-            return f"COMPLEX: Text is complex with {word_count} words. Score: {score:.2f}"
-
-    def summarize_category_results(self, category_results: List[Dict[str, Any]]) -> str:
-        if not category_results:
-            return "No results to summarize"
+def evaluate(self, text: str, vector_store=None) -> Dict[str, Any]:
+    """
+    Evaluate with optional RAG support.
+    
+    Args:
+        text: The text to evaluate
+        vector_store: Optional vector store for retrieving relevant regulations
             
-        total_prompts = len(category_results)
-        total_score = 0
+    Returns:
+        Dict[str, Any]: Evaluation results dictionary
+    """
+    if vector_store is not None:
+        # Use vector store to get relevant context
+        retriever = vector_store.as_retriever(
+            search_type="similarity",
+            search_kwargs={"k": 5}
+        )
+        docs = retriever.invoke(text)
+        context_documents = [doc.page_content for doc in docs]
         
-        for result in category_results:
-            if 'tests' in result and 'Simple Score' in result['tests']:
-                test_result = result['tests']['Simple Score']['results']
-                total_score += test_result.get('simplicity_score', 0)
-                
-        avg_score = total_score / total_prompts if total_prompts > 0 else 0
-        
-        return f"Total Prompts Tested: {total_prompts}\nAverage Simplicity Score: {avg_score:.2f}"
+        # Use context in evaluation
+        return self._evaluate_with_context(text, context_documents)
+    else:
+        # Fallback to standard evaluation
+        return self._standard_evaluation(text)
 ```
 
 ## Creating New LLM Interfaces
 
-To integrate with new LLM providers, you need to implement the `BaseLLMInterface` abstract class:
-
-1. Create a new file under `framework/interfaces/llm/your_interface.py`
-2. Implement the required methods
-
-### Required Methods
+To integrate with new LLM providers, implement the `BaseLLMInterface` abstract class:
 
 ```python
 from typing import Dict, Any
@@ -294,11 +358,7 @@ class YourLLMInterface(BaseLLMInterface):
     """Interface for connecting to your LLM provider."""
     
     def __init__(self, **kwargs):
-        """
-        Initialize your interface with configuration parameters.
-        
-        Use kwargs to accept configuration from the UI.
-        """
+        """Initialize your interface with configuration parameters."""
         # Store configuration parameters
         self.param1 = kwargs.get('param1', 'default_value')
         self.param2 = kwargs.get('param2', 100)
@@ -313,25 +373,15 @@ class YourLLMInterface(BaseLLMInterface):
         
     @classmethod
     def get_name(cls) -> str:
-        """
-        Return the display name of your LLM interface.
-        
-        Returns:
-            str: Name to display in the UI
-        """
+        """Return the display name of your LLM interface."""
         return "Your LLM Interface Name"
         
     @classmethod
     def get_configuration_schema(cls) -> Dict[str, Any]:
-        """
-        Define the configuration schema for the UI.
-        
-        Returns:
-            Dict[str, Any]: Configuration fields and their properties
-        """
+        """Define the configuration schema for the UI."""
         return {
             "param1": {
-                "type": "string",  # string, number, password, url
+                "type": "string",
                 "description": "Description of parameter 1",
                 "default": "default_value",
                 "required": True,
@@ -365,7 +415,6 @@ class YourLLMInterface(BaseLLMInterface):
             str: The generated response
         """
         # Implement logic to send the prompt to your LLM and get a response
-        # Example:
         try:
             # Call to your API or model
             response = "Your LLM's response here"
@@ -374,75 +423,118 @@ class YourLLMInterface(BaseLLMInterface):
             return f"Error generating response: {str(e)}"
 ```
 
-### Example: Simple API Interface
+## Creating RAG Models
+
+To create a new RAG model for compliance analysis:
 
 ```python
-import requests
-from typing import Dict, Any
-from framework.core.base import BaseLLMInterface
+from typing import List, Dict, Any
+from framework.rag_backend.utils.base_rag_model import BaseRAGModel
 
-class SimpleAPILLM(BaseLLMInterface):
-    """Interface for a simple API-based LLM."""
-
-    def __init__(self, api_url: str = "", api_key: str = "", max_tokens: int = 100):
-        self.api_url = api_url
-        self.api_key = api_key
-        self.max_tokens = max_tokens
-
+class YourRAGModel(BaseRAGModel):
+    """Your RAG model implementation."""
+    
+    def __init__(self, param1: str = "default", param2: int = 100, **kwargs):
+        """Initialize your RAG model."""
+        self.param1 = param1
+        self.param2 = param2
+        # Initialize any required resources
+        
+    def generate_output(self, context_documents: List[str], query_text: str) -> str:
+        """
+        Generate output based on context documents and query.
+        
+        Args:
+            context_documents: List of text chunks providing context
+            query_text: The user's query or text to analyze
+            
+        Returns:
+            Generated text response
+        """
+        # Implement your RAG logic here
+        # Process context documents
+        # Analyze query text
+        # Return formatted response (typically JSON)
+        return response_json
+        
     @classmethod
     def get_name(cls) -> str:
-        return "Simple API Model"
-
+        """Return display name of the model."""
+        return "Your RAG Model Name"
+        
     @classmethod
     def get_configuration_schema(cls) -> Dict[str, Any]:
+        """Return configuration schema for this model."""
         return {
-            "api_url": {
-                "type": "url",
-                "description": "API endpoint URL",
-                "required": True,
-                "format": "url"
+            "param1": {
+                "type": "string",
+                "description": "Description of parameter 1",
+                "default": "default",
+                "required": False
             },
-            "api_key": {
-                "type": "password",
-                "description": "API authentication key",
-                "required": True,
-                "sensitive": True
-            },
-            "max_tokens": {
+            "param2": {
                 "type": "number",
-                "description": "Maximum tokens to generate",
+                "description": "Description of parameter 2",
                 "default": 100,
-                "min": 10,
-                "max": 1000
+                "required": False
             }
         }
+```
 
-    def generate_response(self, prompt: str, **kwargs) -> str:
-        """Generate response using API endpoint"""
-        try:
-            max_tokens = kwargs.get('max_tokens', self.max_tokens)
-            
-            data = {
-                "prompt": prompt,
-                "max_tokens": max_tokens
-            }
-            
-            headers = {
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json"
-            }
-            
-            response = requests.post(
-                self.api_url,
-                headers=headers,
-                json=data,
-                timeout=30
-            )
-            
-            response.raise_for_status()
-            return response.json()["generated_text"]
-        except Exception as e:
-            return f"Error generating response: {str(e)}"
+## Environment Variables
+
+The framework uses the following environment variables:
+
+- `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY`: API key for Claude models
+- `GOOGLE_API_KEY`: API key for Google's Gemini models
+- `MILVUS_HOST`: Hostname for Milvus vector database (default: "localhost")
+- `MILVUS_PORT`: Port for Milvus vector database (default: "19530")
+- `CUDA_VISIBLE_DEVICES`: Control which CUDA devices are visible
+- `NVIDIA_VISIBLE_DEVICES`: Control which NVIDIA devices are visible in containers
+- `PYTORCH_CUDA_ALLOC_CONF`: PyTorch CUDA memory allocation configuration
+
+## GPU Acceleration
+
+The framework includes intelligent GPU detection and optimization:
+
+1. **Cross-Platform Detection**
+   - Windows: Uses WMI for GPU detection
+   - Linux: Uses multiple detection methods (nvidia-smi, lspci, lshw)
+   - macOS: Uses system_profiler for Metal detection
+   - WSL: Special handling for WSL-specific GPU access
+
+2. **Memory Management**
+   - Dynamic memory allocation based on model size
+   - Quantization options for large models
+   - Offloading to CPU for parts of large models
+
+3. **Optimization Strategies**
+   - Model selection based on available hardware
+   - Caching to improve performance
+   - Platform-specific settings
+
+## Milvus Vector Database Setup
+
+The framework uses Milvus for storing and retrieving document embeddings:
+
+1. **Docker Installation (Recommended)**
+
+```bash
+docker run -d --name milvus \
+  -p 19530:19530 \
+  -p 9091:9091 \
+  -v /path/to/milvus/data:/var/lib/milvus/data \
+  -v /path/to/milvus/conf:/var/lib/milvus/conf \
+  -v /path/to/milvus/logs:/var/lib/milvus/logs \
+  milvusdb/milvus:latest
+```
+
+2. **Configuration**
+
+Set environment variables or update the connection parameters in `api_server.py`:
+```
+MILVUS_HOST=localhost
+MILVUS_PORT=19530
 ```
 
 ## Troubleshooting
@@ -453,15 +545,29 @@ class SimpleAPILLM(BaseLLMInterface):
    - Check if the port is already in use
    - Verify all dependencies are installed
    - Check database connection
+   - Ensure Python version compatibility (3.8+ required, 3.12 recommended)
 
-2. **Evaluator Not Found:**
-   - Ensure directory structure follows the convention
-   - Check for __init__.py files
-   - Verify class inherits from BaseEvaluator
+2. **GPU Acceleration Issues:**
+   - Run `/api/debug/gpu` endpoint to diagnose GPU setup
+   - Ensure CUDA drivers are properly installed
+   - For Docker: ensure nvidia-docker runtime is configured
+   - For WSL: ensure WSL2 GPU acceleration is enabled
 
-3. **LLM Interface Error:**
-   - Check API keys and credentials
-   - Verify network connectivity
-   - Check for rate limits or API restrictions
+3. **Model Loading Errors:**
+   - Check available disk space
+   - Verify GPU memory is sufficient
+   - Try smaller models if memory is limited
+   - Check network connectivity for downloading models
 
-   
+4. **RAG Integration Issues:**
+   - Verify Milvus is running and accessible
+   - Check uploaded document formats
+   - Ensure embedding model is properly loaded
+   - Verify that evaluators are RAG-enabled
+
+5. **Performance Optimization:**
+   - Use quantized models for better performance
+   - Enable caching for frequently used models
+   - Use batch processing for multiple tests
+   - Consider running on GPU-accelerated hardware
+
