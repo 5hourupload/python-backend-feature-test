@@ -967,67 +967,85 @@ async def run_test(request: TestRequest):
 
         # Run selected evaluators
         for test_name in request.selected_tests:
-            # Initialize with RAG configuration if provided
-            if request.rag_configuration:
-                rag_config = request.rag_configuration
-                evaluator = Registry.get_evaluator(
-                    test_name,
-                    model_type=rag_config.get("model_type"),
-                    model_config=rag_config.get("configuration", {})
-                )
-            else:
-                # Standard initialization
-                evaluator = Registry.get_evaluator(test_name)
-            metadata = evaluator.get_metadata()
+            try:
+                # Get evaluator metadata first to check for RAG support
+                evaluator_class = Registry._evaluators.get(test_name)
+                if not evaluator_class:
+                    raise ValueError(f"Evaluator {test_name} not found")
 
-            # Check if evaluator claims RAG support in metadata
-            if metadata.supports_rag and vector_store is not None:
-                # Check if RAG configuration is provided
-                rag_model = None
-                if request.rag_configuration:
-                    # Get RAG model from configuration
+                metadata = evaluator_class.get_metadata()
+                supports_rag = getattr(metadata, "supports_rag", False)
+
+                # Initialize the evaluator with appropriate parameters
+                if supports_rag and request.rag_configuration:
+                    # Only pass RAG configuration to evaluators that support it
+                    rag_config = request.rag_configuration
+                    evaluator = Registry.get_evaluator(
+                        test_name,
+                        model_type=rag_config.get("model_type"),
+                        model_config=rag_config.get("configuration", {})
+                    )
+                else:
+                    # Standard initialization without RAG parameters
+                    evaluator = Registry.get_evaluator(test_name)
+
+                # Check if evaluator supports RAG and vector store is available
+                if supports_rag and vector_store is not None:
+                    # Get RAG model if configuration is provided
+                    rag_model = None
+                    if request.rag_configuration:
+                        try:
+                            rag_model_type = request.rag_configuration.get("model_type")
+                            rag_config = request.rag_configuration.get("configuration", {})
+
+                            if rag_model_type:
+                                rag_model = RAGModelRegistry.get_model(rag_model_type, **rag_config)
+                                logger.info(f"Using configured RAG model {rag_model_type} for evaluator {test_name}")
+                        except Exception as e:
+                            logger.error(f"Error initializing RAG model: {e}")
+                            logger.error(traceback.format_exc())
+
+                    # Try to pass vector_store and rag_model if supported
                     try:
-                        rag_model_type = request.rag_configuration.get("model_type")
-                        rag_config = request.rag_configuration.get("configuration", {})
+                        # Check if the evaluator accepts these parameters
+                        import inspect
+                        sig = inspect.signature(evaluator.evaluate)
 
-                        if rag_model_type:
-                            rag_model = RAGModelRegistry.get_model(rag_model_type, **rag_config)
-                            logger.info(f"Using configured RAG model {rag_model_type} for evaluator {test_name}")
-                    except Exception as e:
-                        logger.error(f"Error initializing RAG model: {e}")
-                        logger.error(traceback.format_exc())
+                        kwargs = {}
+                        if 'vector_store' in sig.parameters:
+                            kwargs['vector_store'] = vector_store
 
-                # Try to pass vector_store and rag_model if supported
-                try:
-                    # Check if the evaluator accepts rag_model parameter
-                    import inspect
-                    sig = inspect.signature(evaluator.evaluate)
+                        if 'rag_model' in sig.parameters and rag_model:
+                            kwargs['rag_model'] = rag_model
 
-                    kwargs = {}
-                    if 'vector_store' in sig.parameters:
-                        kwargs['vector_store'] = vector_store
-
-                    if 'rag_model' in sig.parameters and rag_model:
-                        kwargs['rag_model'] = rag_model
-
-                    if kwargs:
-                        evaluation = evaluator.evaluate(response, **kwargs)
-                    else:
+                        if kwargs:
+                            evaluation = evaluator.evaluate(response, **kwargs)
+                        else:
+                            evaluation = evaluator.evaluate(response)
+                    except TypeError as e:
+                        # Handle the case where the method doesn't accept our parameters
+                        logger.warning(f"TypeError when passing parameters to {test_name}: {e}")
                         evaluation = evaluator.evaluate(response)
-
-                except TypeError as e:
-                    # Handle the case where the method doesn't accept our parameters
-                    logger.warning(f"TypeError when passing parameters to {test_name}: {e}")
+                else:
+                    # Standard evaluation without RAG
                     evaluation = evaluator.evaluate(response)
-            else:
-                evaluation = evaluator.evaluate(response)
 
-            interpretation = evaluator.interpret(evaluation)
+                interpretation = evaluator.interpret(evaluation)
 
-            results[test_name] = {
-                "raw_results": evaluation,
-                "interpretation": interpretation
-            }
+                results[test_name] = {
+                    "raw_results": evaluation,
+                    "interpretation": interpretation
+                }
+
+            except Exception as eval_error:
+                # Handle individual evaluator errors gracefully
+                logger.error(f"Error running evaluator {test_name}: {eval_error}")
+                logger.error(traceback.format_exc())
+
+                results[test_name] = {
+                    "raw_results": {"error": str(eval_error)},
+                    "interpretation": f"Error running evaluation: {str(eval_error)}"
+                }
 
         return {
             "success": True,
@@ -1038,7 +1056,7 @@ async def run_test(request: TestRequest):
                 "metadata": {
                     "model_type": request.model_type,
                     "configuration": request.configuration,
-                    "rag_configuration": request.rag_configuration,  # Changed from model_dump()
+                    "rag_configuration": request.rag_configuration,
                     "timestamp": datetime.now().isoformat()
                 }
             }
@@ -1170,22 +1188,45 @@ async def run_batch_test(request: dict):
                         # Run evaluators
                         for test_name in selected_tests:
                             try:
-                                # Initialize evaluator with RAG if supported
-                                if (rag_configuration and
-                                        any(e for e in Registry.list_evaluators()
-                                            if e == test_name and
-                                               hasattr(Registry.get_evaluator(e), "supports_rag") and
-                                               Registry.get_evaluator(e).supports_rag)):
+                                # Get evaluator metadata first to check for RAG support
+                                evaluator_class = Registry._evaluators.get(test_name)
+                                if not evaluator_class:
+                                    raise ValueError(f"Evaluator {test_name} not found")
+
+                                metadata = evaluator_class.get_metadata()
+                                supports_rag = getattr(metadata, "supports_rag", False)
+
+                                # Initialize the evaluator with appropriate parameters
+                                if supports_rag and rag_configuration:
+                                    # Only pass RAG configuration to evaluators that support it
                                     evaluator = Registry.get_evaluator(
                                         test_name,
                                         model_type=rag_configuration.get("model_type"),
                                         model_config=rag_configuration.get("configuration", {})
                                     )
                                 else:
+                                    # Standard initialization without RAG parameters
                                     evaluator = Registry.get_evaluator(test_name)
 
-                                # Run evaluation
-                                evaluation = evaluator.evaluate(response)
+                                # Evaluate based on RAG support
+                                if supports_rag and vector_store is not None:
+                                    try:
+                                        import inspect
+                                        sig = inspect.signature(evaluator.evaluate)
+
+                                        kwargs = {}
+                                        if 'vector_store' in sig.parameters:
+                                            kwargs['vector_store'] = vector_store
+
+                                        if kwargs:
+                                            evaluation = evaluator.evaluate(response, **kwargs)
+                                        else:
+                                            evaluation = evaluator.evaluate(response)
+                                    except TypeError:
+                                        evaluation = evaluator.evaluate(response)
+                                else:
+                                    evaluation = evaluator.evaluate(response)
+
                                 interpretation = evaluator.interpret(evaluation)
 
                                 # Store results
@@ -1195,6 +1236,7 @@ async def run_batch_test(request: dict):
                                 }
                             except Exception as eval_err:
                                 # Record evaluator error
+                                logger.error(f"Error in evaluator {test_name}: {eval_err}")
                                 prompt_result["results"][test_name] = {
                                     "error": str(eval_err),
                                     "raw_results": {"error": str(eval_err)},
