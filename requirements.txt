@@ -66,3 +66,6 @@ psutil>=5.9.0  # For memory detection
 
 # Conditional dependencies
 pywin32>=300; platform_system == "Windows"
+
+
+spacy>=3.5.0
