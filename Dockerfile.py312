@@ -17,6 +17,12 @@ ENV LD_LIBRARY_PATH=$CUDA_HOME/lib64:$LD_LIBRARY_PATH
 ENV NVIDIA_VISIBLE_DEVICES=all
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
+# Cache-related environment variables
+ENV TORCH_HOME=/app/cache/torch
+ENV TRANSFORMERS_CACHE=/app/cache/huggingface
+ENV HF_HOME=/app/cache/huggingface
+ENV SENTENCE_TRANSFORMERS_HOME=/app/cache/sentence_transformers
+
 # Set working directory
 WORKDIR /app
 
@@ -62,9 +68,10 @@ COPY requirements-docker.txt .
 # Install most packages first
 RUN pip install --no-cache-dir -r requirements-docker.txt
 
-# Try to install auto-gptq separately (optional)
-RUN pip install auto-gptq --index-url https://huggingface.github.io/autogptq-index/whl/cu121/ || \
-    echo "Warning: auto-gptq installation failed, continuing without it"
+# --- Temporarily removed auto-gptq installation ---
+# RUN pip install auto-gptq --index-url https://huggingface.github.io/autogptq-index/whl/cu121/ || \
+#     echo "Warning: auto-gptq installation failed, continuing without it"
+# --- ---
 
 # Copy application code
 COPY . .
@@ -77,4 +84,4 @@ RUN mkdir -p /root/.config/llm_framework && \
 EXPOSE 8000
 
 # Command to run the application
-CMD ["uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000"]

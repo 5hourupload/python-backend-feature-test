@@ -142,7 +142,7 @@ def get_embeddings_model():
             # from framework.utils.container_utils import get_models_dir # No longer needed for this specific path
             # models_dir = get_models_dir() # No longer needed for this specific path
             # cache_dir = os.path.join(models_dir, "embeddings") # Old path
-            cache_dir = "/app/cache/embeddings" # New path for Docker volume persistence
+            cache_dir = "/app/cache/embeddings"  # New path for Docker volume persistence
 
             # Create model_kwargs based on the platform - fix the issue by removing torch_dtype
             model_kwargs = {"device": device}
@@ -175,15 +175,17 @@ def init_milvus_collection():
     logger.info("Attempting to initialize Milvus collection using existing 'default' connection.")
     try:
         from pymilvus import utility, connections
-        from framework.utils.container_utils import get_service_host # For potential fallback
+        from framework.utils.container_utils import get_service_host  # For potential fallback
 
         # Verify the 'default' connection established in lifespan exists.
         if "default" not in connections.list_connections():
-            logger.error("Milvus 'default' connection not found in connections list. This indicates an issue with lifespan setup or connection loss.")
+            logger.error(
+                "Milvus 'default' connection not found in connections list. This indicates an issue with lifespan setup or connection loss.")
             # Fallback: Attempt to reconnect. This is a safeguard and ideally should not be triggered.
             host = get_service_host("milvus", "localhost")
             port = os.environ.get("MILVUS_PORT", "19530")
-            logger.warning(f"Attempting to re-establish Milvus 'default' connection to {host}:{port} from init_milvus_collection.")
+            logger.warning(
+                f"Attempting to re-establish Milvus 'default' connection to {host}:{port} from init_milvus_collection.")
             try:
                 connections.connect("default", host=host, port=port)
                 logger.info(f"Successfully re-established Milvus 'default' connection to {host}:{port}.")
@@ -198,8 +200,8 @@ def init_milvus_collection():
         # The `connection_args` for MilvusVectorStore typically include host and port
         # for the Langchain client to connect, distinct from pymilvus's global connections.
         # However, Langchain's Milvus client can also use an existing pymilvus connection alias.
-        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost") # For Langchain client
-        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")   # For Langchain client
+        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")  # For Langchain client
+        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")  # For Langchain client
 
         if utility.has_collection(COLLECTION_NAME, using="default"):
             logger.info(f"Using existing Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
@@ -207,7 +209,8 @@ def init_milvus_collection():
             return MilvusVectorStore(
                 embedding_function=embeddings,
                 collection_name=COLLECTION_NAME,
-                connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"}, # Instruct Langchain to use this alias
+                connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
+                # Instruct Langchain to use this alias
                 text_field="page_content"
             )
 
@@ -215,10 +218,11 @@ def init_milvus_collection():
         logger.info(f"Creating new Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
         embeddings = get_embeddings_model()
         return MilvusVectorStore.from_texts(
-            texts=["initialization document"], # Dummy text to ensure collection creation
+            texts=["initialization document"],  # Dummy text to ensure collection creation
             embedding=embeddings,
             collection_name=COLLECTION_NAME,
-            connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"}, # Instruct Langchain to use this alias
+            connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
+            # Instruct Langchain to use this alias
             text_field="page_content"
         )
     except Exception as e:
@@ -319,15 +323,15 @@ async def lifespan(app: FastAPI):
 
     # Initialize Milvus collection (uses the connection established above in lifespan)
     try:
-        vector_store = init_milvus_collection() # This now relies on the 'default' connection
+        vector_store = init_milvus_collection()  # This now relies on the 'default' connection
         if vector_store:
             logger.info(f"Successfully initialized Milvus vector store for collection '{COLLECTION_NAME}'.")
         else:
-            logger.warning(f"Failed to initialize Milvus vector store for collection '{COLLECTION_NAME}' (Milvus connection may have failed in lifespan).")
+            logger.warning(
+                f"Failed to initialize Milvus vector store for collection '{COLLECTION_NAME}' (Milvus connection may have failed in lifespan).")
     except Exception as e:
         logger.error(f"Error initializing Milvus vector store for collection '{COLLECTION_NAME}' in lifespan: {e}")
         logger.error(traceback.format_exc())
-
 
     # Discover and register RAG models
     try:
@@ -750,12 +754,14 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         # Verify the global 'default' connection is available.
         if "default" not in connections.list_connections():
-            logger.error(f"Milvus 'default' connection is not available for PDF upload. This indicates a problem with the initial connection in lifespan.")
+            logger.error(
+                f"Milvus 'default' connection is not available for PDF upload. This indicates a problem with the initial connection in lifespan.")
             # Attempt to re-establish the connection as a last resort.
             # This should ideally not be necessary if lifespan connection is robust.
-            milvus_host_global = get_service_host("milvus", "localhost") # Using get_service_host for consistency
+            milvus_host_global = get_service_host("milvus", "localhost")  # Using get_service_host for consistency
             milvus_port_global = os.environ.get("MILVUS_PORT", "19530")
-            logger.warning(f"Attempting to re-establish Milvus 'default' connection to {milvus_host_global}:{milvus_port_global} from /rag/upload-pdf.")
+            logger.warning(
+                f"Attempting to re-establish Milvus 'default' connection to {milvus_host_global}:{milvus_port_global} from /rag/upload-pdf.")
             try:
                 connections.connect("default", host=milvus_host_global, port=milvus_port_global)
                 logger.info(f"Successfully re-established Milvus 'default' connection from /rag/upload-pdf.")
@@ -767,10 +773,12 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         # Check if collection exists and create if not, explicitly using the 'default' connection alias
         if utility.has_collection(collection_name, using="default"):
-            logger.info(f"Collection '{collection_name}' already exists. Dropping it for a fresh upload using 'default' connection.")
+            logger.info(
+                f"Collection '{collection_name}' already exists. Dropping it for a fresh upload using 'default' connection.")
             utility.drop_collection(collection_name, using="default")
         else:
-            logger.info(f"Collection '{collection_name}' does not exist. It will be created using 'default' connection.")
+            logger.info(
+                f"Collection '{collection_name}' does not exist. It will be created using 'default' connection.")
 
         # Define schema
         fields = [
@@ -786,14 +794,14 @@ async def upload_pdf(file: UploadFile = File(...)):
         milvus_collection = Collection(
             name=collection_name,
             schema=schema,
-            using="default", # Use the global 'default' connection
+            using="default",  # Use the global 'default' connection
             shards_num=2
         )
         logger.info(f"Created new collection: '{collection_name}' using 'default' connection.")
 
         # Insert data
-        entities = [ids, texts, embeddings] # 'texts' should be List[str]
-        insert_result = milvus_collection.insert(entities) # This will use the collection's default alias ('default')
+        entities = [ids, texts, embeddings]  # 'texts' should be List[str]
+        insert_result = milvus_collection.insert(entities)  # This will use the collection's default alias ('default')
         logger.info(f"Insertion result for '{collection_name}': {insert_result}")
 
         # Create index, explicitly using the 'default' connection alias
@@ -804,12 +812,12 @@ async def upload_pdf(file: UploadFile = File(...)):
                 "metric_type": "L2",
                 "params": {"nlist": 128}
             },
-            using="default" # Explicitly use the 'default' connection alias
+            using="default"  # Explicitly use the 'default' connection alias
         )
         logger.info(f"Created index on vector field for collection '{collection_name}' using 'default' connection.")
 
         # Load collection to memory for searching, explicitly using the 'default' connection alias
-        milvus_collection.load(using="default") # Explicitly use the 'default' connection alias
+        milvus_collection.load(using="default")  # Explicitly use the 'default' connection alias
         logger.info(f"Collection '{collection_name}' loaded into memory using 'default' connection.")
 
         # Update the global vector_store.
@@ -819,11 +827,13 @@ async def upload_pdf(file: UploadFile = File(...)):
         embeddings_model_instance = get_embeddings_model()
         vector_store = MilvusVectorStore(
             embedding_function=embeddings_model_instance,
-            collection_name=collection_name, # Now ComplyAI_Direct
-            connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"}, # Instruct Langchain to use the 'default' alias
+            collection_name=collection_name,  # Now ComplyAI_Direct
+            connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
+            # Instruct Langchain to use the 'default' alias
             text_field="metadata"
         )
-        logger.info(f"Global vector_store updated to use collection '{collection_name}' via 'default' connection alias.")
+        logger.info(
+            f"Global vector_store updated to use collection '{collection_name}' via 'default' connection alias.")
 
         return {"status": "success", "inserted": len(ids)}
 
@@ -1319,33 +1329,38 @@ def api_root():
     """API root endpoint for health checks."""
     return {"status": "ok", "message": "API server is running"}
 
+
 # Milvus Health Check Endpoint
-from pymilvus import connections as MilvusConnections # Explicit import for clarity in this function
-from pymilvus import utility as MilvusUtility # Explicit import
+from pymilvus import connections as MilvusConnections  # Explicit import for clarity in this function
+from pymilvus import utility as MilvusUtility  # Explicit import
+
 
 @app.get("/api/health/milvus")
 async def milvus_health_check():
     """
     Checks the health of the Milvus connection and related components.
     """
-    global vector_store # To check its initialization status
-    global COLLECTION_NAME # To check if the main collection exists
+    global vector_store  # To check its initialization status
+    global COLLECTION_NAME  # To check if the main collection exists
 
     try:
         # Check 1: Has the 'default' Milvus connection alias been configured?
         conn_addr = MilvusConnections.get_connection_addr('default')
         if not conn_addr or 'host' not in conn_addr or 'port' not in conn_addr:
             # This case should ideally not happen if lifespan connection setup was attempted
-            logger.error("Milvus health check: 'default' connection alias not found or improperly configured in pymilvus.")
+            logger.error(
+                "Milvus health check: 'default' connection alias not found or improperly configured in pymilvus.")
             raise Exception("Milvus 'default' connection alias not found or improperly configured.")
-        
-        logger.info(f"Milvus health check: 'default' connection alias is configured for {conn_addr['host']}:{conn_addr['port']}.")
+
+        logger.info(
+            f"Milvus health check: 'default' connection alias is configured for {conn_addr['host']}:{conn_addr['port']}.")
 
         # Check 2: Was the vector_store (which uses Milvus) initialized successfully at startup?
         if vector_store is None:
-            logger.error("Milvus health check: vector_store is not initialized. This indicates a potential issue with Milvus service during application startup or collection initialization.")
+            logger.error(
+                "Milvus health check: vector_store is not initialized. This indicates a potential issue with Milvus service during application startup or collection initialization.")
             raise Exception("vector_store is not initialized, indicating a potential issue with Milvus during startup.")
-        
+
         logger.info("Milvus health check: Global vector_store object is initialized.")
 
         # Check 3: Can we interact with the Milvus server? Check if the main collection exists.
@@ -1359,19 +1374,22 @@ async def milvus_health_check():
             # If the collection is dynamically created and might not exist at times, this is a warning.
             # If it's expected to always exist after startup, this could be an error.
             # For a health check, if vector_store is initialized but the collection is gone, it's a degraded state.
-            logger.warning(f"Milvus health check: Main application collection '{COLLECTION_NAME}' does not exist. This might be an issue if it's expected to be present.")
+            logger.warning(
+                f"Milvus health check: Main application collection '{COLLECTION_NAME}' does not exist. This might be an issue if it's expected to be present.")
             # For now, let's consider this a soft failure or warning, as long as vector_store was init.
             # If this is critical, an exception should be raised here.
             # raise Exception(f"Main collection '{COLLECTION_NAME}' not found, though vector_store was initialized.")
 
         # If all checks pass to this point, consider it healthy.
-        return {"status": "ok", "message": "Milvus connection appears healthy, vector_store is initialized.", "collection_name": COLLECTION_NAME, "collection_exists": collection_exists}
-    
+        return {"status": "ok", "message": "Milvus connection appears healthy, vector_store is initialized.",
+                "collection_name": COLLECTION_NAME, "collection_exists": collection_exists}
+
     except Exception as e:
-        logger.error(f"Milvus health check failed: {str(e)}", exc_info=True) # Log with stack trace
+        logger.error(f"Milvus health check failed: {str(e)}", exc_info=True)  # Log with stack trace
         return JSONResponse(
-            status_code=503, # Service Unavailable
-            content={"status": "error", "message": "Milvus connection unhealthy or error during health check.", "details": str(e)}
+            status_code=503,  # Service Unavailable
+            content={"status": "error", "message": "Milvus connection unhealthy or error during health check.",
+                     "details": str(e)}
         )
 
 

@@ -53,10 +53,10 @@ def get_platform_info() -> Dict[str, str]:
         "is_linux": str(platform.system().lower() == "linux"),
         "is_macos": str(platform.system().lower() == "darwin")
     }
-    
+
     # Add WSL detection (relevant for Windows + Linux combinations)
     info["in_wsl"] = str(is_windows_subsystem_for_linux())
-    
+
     return info
 
 
@@ -66,19 +66,19 @@ def is_windows_subsystem_for_linux() -> bool:
     """
     if platform.system() != "Linux":
         return False
-    
+
     # Check for WSL-specific files or environment
     try:
         with open('/proc/version', 'r') as f:
             return 'microsoft' in f.read().lower()
     except:
         pass
-    
+
     # Check for WSL environment variables
     wsl_envs = ['WSL_DISTRO_NAME', 'WSL_INTEROP']
     if any(os.environ.get(env) for env in wsl_envs):
         return True
-    
+
     return False
 
 
@@ -235,24 +235,24 @@ def get_log_dir() -> str:
 def resolve_path(path: str) -> str:
     """
     Resolve a path to its absolute value considering platform specifics.
-    
+
     Args:
         path: The path to resolve
-        
+
     Returns:
         The resolved absolute path
     """
     # Convert to Path object to handle platform differences
     p = Path(path)
-    
+
     # If it's already absolute, return it
     if p.is_absolute():
         return str(p)
-    
+
     # Handle home directory expansion
     if str(p).startswith("~"):
         return str(p.expanduser())
-    
+
     # Otherwise, make it absolute based on the current working directory
     return str(p.absolute())
 
@@ -264,31 +264,25 @@ def set_environment_variables() -> None:
     cache_dir = get_cache_dir()
     models_dir = get_models_dir()
     temp_dir = get_temp_dir()
-    
+
     # Log platform information
     platform_info = get_platform_info()
     logger.info(f"Platform detected: {platform_info['system']} ({platform_info['release']})")
     logger.info(f"Running in container: {platform_info['in_container']}")
     logger.info(f"WSL environment: {platform_info['in_wsl']}")
-    
+
     # Set up model cache paths (with platform-specific separators managed by os.path.join)
-    # For containerized environments, explicitly use /app/cache/ for persistence via Docker volumes.
-    if is_in_container():
-        os.environ["TORCH_HOME"] = "/app/cache/torch" # Consistent with other cache paths
-        os.environ["TRANSFORMERS_CACHE"] = "/app/cache/huggingface"
-        os.environ["HF_HOME"] = "/app/cache/huggingface" # HF_HOME often overlaps with TRANSFORMERS_CACHE
-        os.environ["SENTENCE_TRANSFORMERS_HOME"] = "/app/cache/sentence_transformers"
-        # Ensure these directories are created in Dockerfile
-    else:
+    # For containerized environments, these are now set directly in the Dockerfile.
+    if not is_in_container():
         os.environ["TORCH_HOME"] = os.path.join(models_dir, "torch")
         os.environ["TRANSFORMERS_CACHE"] = os.path.join(models_dir, "transformers")
         os.environ["HF_HOME"] = os.path.join(models_dir, "huggingface")
         os.environ["SENTENCE_TRANSFORMERS_HOME"] = os.path.join(models_dir, "sentence_transformers")
-
+    # Else: These are set in Dockerfile for container environments.
 
     # Set temporary directory
     os.environ["TMPDIR"] = temp_dir
-    
+
     # Set numeric device ordering consistently across platforms
     # This helps when the same code needs to run on both Windows and Linux
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -297,7 +291,7 @@ def set_environment_variables() -> None:
     if is_in_container():
         # Containerized environment settings
         os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "max_split_size_mb:512,expandable_segments:True"
-        
+
         # Ensure NVIDIA environment variables are set correctly in containers
         if "NVIDIA_VISIBLE_DEVICES" not in os.environ:
             os.environ["NVIDIA_VISIBLE_DEVICES"] = "all"
@@ -319,16 +313,16 @@ def set_environment_variables() -> None:
 def normalize_root_path(file_path: str) -> str:
     """
     Normalize a file path for the current platform.
-    
+
     Args:
         file_path: The file path to normalize
-        
+
     Returns:
         Normalized path suitable for the current platform
     """
     # Convert to Path object and resolve
     p = Path(file_path).resolve()
-    
+
     # If we're in WSL but the path starts with Windows-style drive letter,
     # convert it to the appropriate WSL path
     if is_windows_subsystem_for_linux() and len(file_path) > 1 and file_path[1] == ':':
@@ -337,7 +331,7 @@ def normalize_root_path(file_path: str) -> str:
         converted_path = file_path[2:].replace('\\', '/')
         wsl_path = f"/mnt/{drive_letter}{converted_path}"
         return wsl_path
-    
+
     # For regular cases, just return the resolved path as string
     return str(p)
 
@@ -345,7 +339,7 @@ def normalize_root_path(file_path: str) -> str:
 def get_gpu_command_for_platform() -> Tuple[str, str]:
     """
     Get the appropriate command to query GPU information for the current platform.
-    
+
     Returns:
         A tuple of (command, command_description)
     """
@@ -359,7 +353,7 @@ def get_gpu_command_for_platform() -> Tuple[str, str]:
                 return "nvidia-smi", "NVIDIA System Management Interface"
         except:
             pass
-        
+
         # Fallbacks for Linux
         try:
             result = os.system("which lspci > /dev/null 2>&1")
@@ -367,14 +361,14 @@ def get_gpu_command_for_platform() -> Tuple[str, str]:
                 return "lspci | grep -i 'vga\\|3d\\|2d'", "Linux PCI GPU query"
         except:
             pass
-        
+
         try:
             result = os.system("which lshw > /dev/null 2>&1")
             if result == 0:
                 return "lshw -C display", "Linux hardware GPU query"
         except:
             pass
-            
+
         return "cat /proc/cpuinfo", "CPU info (GPU query not available)"
     elif platform.system() == "Darwin":
         return "system_profiler SPDisplaysDataType", "macOS Display Profile"
