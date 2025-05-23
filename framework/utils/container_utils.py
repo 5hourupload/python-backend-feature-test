@@ -272,10 +272,19 @@ def set_environment_variables() -> None:
     logger.info(f"WSL environment: {platform_info['in_wsl']}")
     
     # Set up model cache paths (with platform-specific separators managed by os.path.join)
-    os.environ["TORCH_HOME"] = os.path.join(models_dir, "torch")
-    os.environ["TRANSFORMERS_CACHE"] = os.path.join(models_dir, "transformers")
-    os.environ["HF_HOME"] = os.path.join(models_dir, "huggingface")
-    os.environ["SENTENCE_TRANSFORMERS_HOME"] = os.path.join(models_dir, "sentence_transformers")
+    # For containerized environments, explicitly use /app/cache/ for persistence via Docker volumes.
+    if is_in_container():
+        os.environ["TORCH_HOME"] = "/app/cache/torch" # Consistent with other cache paths
+        os.environ["TRANSFORMERS_CACHE"] = "/app/cache/huggingface"
+        os.environ["HF_HOME"] = "/app/cache/huggingface" # HF_HOME often overlaps with TRANSFORMERS_CACHE
+        os.environ["SENTENCE_TRANSFORMERS_HOME"] = "/app/cache/sentence_transformers"
+        # Ensure these directories are created in Dockerfile
+    else:
+        os.environ["TORCH_HOME"] = os.path.join(models_dir, "torch")
+        os.environ["TRANSFORMERS_CACHE"] = os.path.join(models_dir, "transformers")
+        os.environ["HF_HOME"] = os.path.join(models_dir, "huggingface")
+        os.environ["SENTENCE_TRANSFORMERS_HOME"] = os.path.join(models_dir, "sentence_transformers")
+
 
     # Set temporary directory
     os.environ["TMPDIR"] = temp_dir
