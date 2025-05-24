@@ -9,15 +9,62 @@ import inspect
 import pkgutil
 import json
 import platform
+import signal
+import sys
+import gc
+import threading
+import atexit
 from typing import List, Dict, Any, Optional, Union
 import concurrent.futures
 from contextlib import asynccontextmanager
 from pathlib import Path
-import sys
 import re
 from datetime import datetime
 import logging
 import aiohttp
+
+
+# Set up proper signal handling and memory management
+def setup_signal_handlers():
+    """Set up signal handlers for graceful shutdown."""
+
+    def signal_handler(signum, frame):
+        logging.info(f"Received signal {signum}, initiating graceful shutdown...")
+        # Clean up resources
+        cleanup_resources()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
+
+def cleanup_resources():
+    """Clean up resources to prevent memory leaks."""
+    try:
+        # Force garbage collection
+        gc.collect()
+
+        # Clean up CUDA memory if available
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                torch.cuda.synchronize()
+        except:
+            pass
+
+        # Clean up thread pools
+        global _thread_pool
+        if _thread_pool:
+            _thread_pool.shutdown(wait=False)
+
+        logging.info("Resources cleaned up")
+    except Exception as e:
+        logging.error(f"Error during cleanup: {e}")
+
+
+# Register cleanup function
+atexit.register(cleanup_resources)
 
 # Import platform-aware utilities
 from framework.utils.container_utils import (
@@ -44,12 +91,19 @@ from langchain_huggingface import HuggingFaceEmbeddings
 # Import enhanced model loading utilities
 from framework.utils.model_loader import preload_model_in_background, get_model_loading_info, load_model
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# Configure logging with thread safety
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler('/app/logs/api_server.log', mode='a') if os.path.exists(
+            '/app/logs') else logging.NullHandler()
+    ]
+)
 logger = logging.getLogger(__name__)
 
 # Initialize platform-specific environment
-# Detect platform and environment
 platform_info = get_platform_info()
 system_name = platform_info["system"]
 is_container = is_in_container()
@@ -68,7 +122,6 @@ logger.info(f"WSL environment: {is_wsl}")
 if logger.level <= logging.INFO:
     try:
         gpu_info = get_gpu_info()
-        # Log GPU recommendations if any
         recommendations = gpu_info.get("recommendations", [])
         if recommendations:
             logger.info("GPU setup recommendations:")
@@ -81,11 +134,6 @@ if logger.level <= logging.INFO:
 # working import path for the MilvusVectorStore
 try:
     from langchain_milvus import Milvus as MilvusVectorStore
-
-    # from langchain_community.vectorstores.milvus import Milvus as MilvusVectorStore
-    #
-    # logger.info("Using Milvus from langchain_community.vectorstores.milvus")
-
 except ImportError as e:
     logger.error(f"Failed to import MilvusVectorStore: {str(e)}")
     raise
@@ -93,7 +141,7 @@ except ImportError as e:
 # Load environment variables
 from dotenv import load_dotenv
 
-load_dotenv()  # Load environment variables from .env file
+load_dotenv()
 
 # Set up Python path
 project_root = Path(__file__).parent
@@ -104,16 +152,12 @@ from framework.core.registry import Registry
 from framework.utils.prompts import load_prompts, PromptCollection
 from framework.rag_backend.utils.rag_registry import RAGModelRegistry
 
-# Create a thread pool executor
-_thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+# Create a thread pool executor with limited workers to prevent memory issues
+_thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="api-worker")
 
 # Initialize embeddings model with LangChain
 embeddings_model = None
-
-# Initialize vector_store at module level
 vector_store = None
-
-# New collection name to avoid schema issues
 COLLECTION_NAME = "ComplyAI_New"
 
 
@@ -122,14 +166,10 @@ def get_embeddings_model():
     global embeddings_model
     if embeddings_model is None:
         try:
-            # Use GPUManager for consistent device selection across the application
             gpu_manager = GPUManager()
             device = gpu_manager.get_best_device()
-
-            # Get basic model info for logging
             device_info = gpu_manager.get_device_info()
 
-            # Log device selection
             if device == "cuda":
                 logger.info(f"CUDA is available. Found {device_info.get('device_count', 0)} CUDA device(s).")
                 logger.info(f"Using CUDA device(s): {', '.join(device_info.get('device_names', ['Unknown']))}")
@@ -138,16 +178,10 @@ def get_embeddings_model():
             else:
                 logger.warning("No GPU detected. Using CPU for embeddings (this will be slower)")
 
-            # Get models directory from container_utils for consistent cache location
-            # from framework.utils.container_utils import get_models_dir # No longer needed for this specific path
-            # models_dir = get_models_dir() # No longer needed for this specific path
-            # cache_dir = os.path.join(models_dir, "embeddings") # Old path
-            cache_dir = "/app/cache/embeddings"  # New path for Docker volume persistence
-
-            # Create model_kwargs based on the platform - fix the issue by removing torch_dtype
+            cache_dir = "/app/cache/embeddings"
             model_kwargs = {"device": device}
 
-            # Initialize the embeddings model with platform-specific settings
+            # Initialize with error handling
             embeddings_model = HuggingFaceEmbeddings(
                 model_name="all-mpnet-base-v2",
                 model_kwargs=model_kwargs,
@@ -165,43 +199,29 @@ def get_embeddings_model():
     return embeddings_model
 
 
-# init_milvus_connection is removed as connection is handled in the lifespan manager.
-
 def init_milvus_collection():
-    """
-    Initialize Milvus collection with LangChain.
-    Assumes Milvus connection ('default') is already established by the lifespan manager.
-    """
+    """Initialize Milvus collection with enhanced error handling."""
     logger.info("Attempting to initialize Milvus collection using existing 'default' connection.")
     try:
         from pymilvus import utility, connections
-        from framework.utils.container_utils import get_service_host  # For potential fallback
+        from framework.utils.container_utils import get_service_host
 
-        # Verify the 'default' connection established in lifespan exists.
         if "default" not in connections.list_connections():
-            logger.error(
-                "Milvus 'default' connection not found in connections list. This indicates an issue with lifespan setup or connection loss.")
-            # Fallback: Attempt to reconnect. This is a safeguard and ideally should not be triggered.
+            logger.error("Milvus 'default' connection not found in connections list.")
             host = get_service_host("milvus", "localhost")
             port = os.environ.get("MILVUS_PORT", "19530")
-            logger.warning(
-                f"Attempting to re-establish Milvus 'default' connection to {host}:{port} from init_milvus_collection.")
+            logger.warning(f"Attempting to re-establish Milvus 'default' connection to {host}:{port}")
             try:
                 connections.connect("default", host=host, port=port)
                 logger.info(f"Successfully re-established Milvus 'default' connection to {host}:{port}.")
             except Exception as recon_e:
                 logger.error(f"Failed to re-establish Milvus 'default' connection: {recon_e}")
-                logger.error(traceback.format_exc())
                 raise Exception(f"Milvus 'default' connection not established and reconnect failed: {recon_e}")
         else:
             logger.info("Confirmed 'default' Milvus connection is available.")
 
-        # If collection already exists, just use it
-        # The `connection_args` for MilvusVectorStore typically include host and port
-        # for the Langchain client to connect, distinct from pymilvus's global connections.
-        # However, Langchain's Milvus client can also use an existing pymilvus connection alias.
-        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")  # For Langchain client
-        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")  # For Langchain client
+        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")
+        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")
 
         if utility.has_collection(COLLECTION_NAME, using="default"):
             logger.info(f"Using existing Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
@@ -210,19 +230,16 @@ def init_milvus_collection():
                 embedding_function=embeddings,
                 collection_name=COLLECTION_NAME,
                 connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
-                # Instruct Langchain to use this alias
                 text_field="page_content"
             )
 
-        # Otherwise create a new collection
         logger.info(f"Creating new Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
         embeddings = get_embeddings_model()
         return MilvusVectorStore.from_texts(
-            texts=["initialization document"],  # Dummy text to ensure collection creation
+            texts=["initialization document"],
             embedding=embeddings,
             collection_name=COLLECTION_NAME,
             connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
-            # Instruct Langchain to use this alias
             text_field="page_content"
         )
     except Exception as e:
@@ -231,36 +248,23 @@ def init_milvus_collection():
         return None
 
 
-# Milvus connection will be initialized in the lifespan manager.
-
-
 def discover_rag_models():
-    """
-    Discover and register available RAG models.
-
-    This function finds and registers all classes that inherit from BaseRAGModel
-    in the framework/rag_backend/models directory.
-    """
-    # Get the models directory path
+    """Discover and register available RAG models with error handling."""
     rag_models_path = Path(__file__).parent / "framework" / "rag_backend" / "models"
 
-    # Import all modules in the models directory
     for module_info in pkgutil.iter_modules([str(rag_models_path)]):
-        if module_info.name.startswith("__"):  # Skip special modules
+        if module_info.name.startswith("__"):
             continue
 
-        # Import the module
         module_name = f"framework.rag_backend.models.{module_info.name}"
         try:
             module = importlib.import_module(module_name)
-
-            # Look for classes that inherit from BaseRAGModel
             from framework.rag_backend.utils.base_rag_model import BaseRAGModel
+
             for name, obj in inspect.getmembers(module):
                 if (inspect.isclass(obj) and
                         issubclass(obj, BaseRAGModel) and
                         obj != BaseRAGModel):
-                    # Register the model
                     RAGModelRegistry.register(obj)
                     logger.info(f"Discovered RAG model: {obj.get_name()}")
         except Exception as e:
@@ -273,7 +277,10 @@ async def lifespan(app: FastAPI):
     # Startup logic
     global vector_store
 
-    # Initialize Milvus connection as a singleton
+    # Set up signal handlers
+    setup_signal_handlers()
+
+    # Initialize Milvus connection
     try:
         from pymilvus import connections
         from framework.utils.container_utils import get_service_host
@@ -281,24 +288,19 @@ async def lifespan(app: FastAPI):
         host = get_service_host("milvus", "localhost")
         port = os.environ.get("MILVUS_PORT", "19530")
 
-        logger.info(f"Attempting to connect to Milvus at {host}:{port} (default connection for application lifespan)")
+        logger.info(f"Attempting to connect to Milvus at {host}:{port}")
         connections.connect("default", host=host, port=port)
-        logger.info(f"Successfully connected to Milvus (default connection) at {host}:{port}.")
+        logger.info(f"Successfully connected to Milvus at {host}:{port}.")
     except Exception as e:
         logger.error(f"CRITICAL: Failed to connect to Milvus during application startup: {e}")
         logger.error(traceback.format_exc())
-        # Depending on the application's requirements, you might want to raise the exception
-        # or set a flag indicating Milvus is unavailable.
-        # For now, we log the error and allow the app to start; Milvus-dependent features will fail.
-        # Consider: raise RuntimeError(f"Failed to connect to Milvus: {e}") from e
 
-    # Initialize GPU manager with cross-platform diagnostics
-    gpu_manager = GPUManager()
-    device = gpu_manager.get_best_device()
-    logger.info(f"GPU Manager initialized - Best device: {device}")
-
-    # Run comprehensive GPU diagnostics and log results
+    # Initialize GPU manager
     try:
+        gpu_manager = GPUManager()
+        device = gpu_manager.get_best_device()
+        logger.info(f"GPU Manager initialized - Best device: {device}")
+
         gpu_diagnostics = gpu_manager.run_diagnostics()
         gpu_hardware = gpu_diagnostics.get("gpu_hardware", [])
         if gpu_hardware:
@@ -307,7 +309,6 @@ async def lifespan(app: FastAPI):
                 gpu_name = gpu.get('name', 'Unknown')
                 logger.info(f"  GPU {i + 1}: {gpu_name}")
 
-        # Log memory usage if CUDA is available
         if device == "cuda":
             gpu_manager.log_memory_usage()
     except Exception as e:
@@ -321,16 +322,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error getting model loading info: {e}")
 
-    # Initialize Milvus collection (uses the connection established above in lifespan)
+    # Initialize Milvus collection
     try:
-        vector_store = init_milvus_collection()  # This now relies on the 'default' connection
+        vector_store = init_milvus_collection()
         if vector_store:
             logger.info(f"Successfully initialized Milvus vector store for collection '{COLLECTION_NAME}'.")
         else:
-            logger.warning(
-                f"Failed to initialize Milvus vector store for collection '{COLLECTION_NAME}' (Milvus connection may have failed in lifespan).")
+            logger.warning(f"Failed to initialize Milvus vector store for collection '{COLLECTION_NAME}'.")
     except Exception as e:
-        logger.error(f"Error initializing Milvus vector store for collection '{COLLECTION_NAME}' in lifespan: {e}")
+        logger.error(f"Error initializing Milvus vector store: {e}")
         logger.error(traceback.format_exc())
 
     # Discover and register RAG models
@@ -345,55 +345,39 @@ async def lifespan(app: FastAPI):
         logger.error(f"Error discovering RAG models: {e}")
         logger.error(traceback.format_exc())
 
-    # Initialize HuggingFace model preloading with platform optimizations
+    # Initialize HuggingFace model preloading with conservative settings
     if preload_model_in_background is not None:
         try:
-            # Use dynamic memory detection to select appropriate model
             from framework.utils.model_loader import get_gpu_memory_info, get_system_memory_info
 
             gpu_memory = get_gpu_memory_info()
             system_memory = get_system_memory_info()
 
-            # Choose model based on available memory
+            # Choose a small, safe model to prevent memory issues
             if device == "cuda":
-                # Select model based on GPU memory
                 gpu_memory_gb = 0
                 if gpu_memory and "devices" in gpu_memory and 0 in gpu_memory["devices"]:
                     gpu_memory_gb = gpu_memory["devices"][0].get("free_gb", 0)
 
                 logger.info(f"Detected {gpu_memory_gb}GB of available GPU memory")
 
-                # Select model based on available VRAM
-                if gpu_memory_gb > 24:
-                    default_model = "meta-llama/Llama-2-13b-chat-hf"  # Larger model for high-end GPUs
-                elif gpu_memory_gb > 10:
-                    default_model = "mistralai/Mistral-7B-Instruct-v0.2"  # Medium model for mid-range GPUs
-                elif gpu_memory_gb > 5:
-                    default_model = "microsoft/phi-2"  # Smaller model for 6-8GB cards
+                # Use very conservative model selection
+                if gpu_memory_gb > 8:
+                    default_model = "microsoft/phi-1_5"  # Small, safe model
                 else:
-                    default_model = "microsoft/phi-1_5"  # Very small model for 4GB or less
-
-                logger.info(f"Selected model {default_model} based on {gpu_memory_gb}GB GPU memory")
-            elif device == "mps":
-                # Apple Silicon typically has shared memory, so we're conservative
-                default_model = "microsoft/phi-2"  # Lightweight model better for MPS
+                    default_model = "microsoft/phi-1_5"  # Even for larger GPUs, start conservative
             else:
-                # CPU selection based on system memory
-                sys_memory_gb = system_memory.get("available_gb", 8)
+                default_model = "microsoft/phi-1_5"  # Safe CPU model
 
-                if sys_memory_gb > 32:
-                    default_model = "microsoft/phi-2"  # Can use larger model on high-memory systems
-                else:
-                    default_model = "microsoft/phi-1_5"  # Very small model for low-memory systems
-
-                logger.info(f"Selected model {default_model} based on {sys_memory_gb}GB system memory")
-
-            preload_model_in_background(default_model)
-            logger.info(f"Started preloading model {default_model}")
+            # Only preload if we have sufficient memory
+            if device == "cuda" and gpu_memory_gb > 4:
+                preload_model_in_background(default_model)
+                logger.info(f"Started preloading model {default_model}")
+            else:
+                logger.info("Skipping model preloading to conserve memory")
         except Exception as e:
             logger.warning(f"Failed to preload HuggingFace model: {e}")
 
-    # Print startup complete message with platform info
     logger.info(f"API server startup complete on {system_name}")
     if is_container:
         logger.info("Running in container mode")
@@ -404,36 +388,28 @@ async def lifespan(app: FastAPI):
 
     # Cleanup logic
     logger.info("Shutting down API server...")
-
-    # Clean GPU memory before shutdown if using CUDA
-    if device == "cuda":
-        try:
-            gpu_manager.clean_gpu_memory()
-            logger.info("GPU memory cleaned")
-        except Exception as e:
-            logger.error(f"Error cleaning GPU memory: {e}")
+    cleanup_resources()
 
 
 # Create the FastAPI app with the lifespan
 app = FastAPI(lifespan=lifespan)
 
 # CORS configuration
-# Place this CORS middleware configuration BEFORE any routers are added
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],  # Vite's default port
-    allow_credentials=True,  # Change to True
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],  # Explicitly include OPTIONS
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     expose_headers=["*"],
-    max_age=600,  # Cache preflight requests for 10 minutes
+    max_age=600,
 )
 
 # Initialize framework
 Registry.discover_evaluators()
 Registry.discover_llm_interfaces()
 
-# Create the RAG router with OPTIONS support
+# Create the RAG router
 rag_router = APIRouter(prefix="/rag", tags=["rag"])
 
 
@@ -450,32 +426,37 @@ class RagQuery(BaseModel):
     configuration: Optional[Dict[str, Any]] = None
 
 
-# Add imports for background tasks
-import uuid
-import time
-from starlette.concurrency import run_in_threadpool
-
-# Create an in-memory store for results
+# Create an in-memory store for results with automatic cleanup
 _rag_results_store = {}
+_store_cleanup_lock = threading.Lock()
+
+
+def cleanup_old_results():
+    """Clean up old results to prevent memory leaks."""
+    current_time = time.time()
+    with _store_cleanup_lock:
+        keys_to_remove = [
+            key for key, value in _rag_results_store.items()
+            if current_time - value.get("start_time", 0) > 3600  # 1 hour
+        ]
+        for key in keys_to_remove:
+            _rag_results_store.pop(key, None)
 
 
 @rag_router.post("/chatbot")
 async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
-    """
-    Process a compliance query using RAG and configurable models.
-    For long-running requests, returns a request ID that can be used to poll for results.
-    """
+    """Process a compliance query using RAG and configurable models."""
     global vector_store
 
     try:
-        # Use model_dump() instead of dict() for Pydantic v2 compatibility
+        # Clean up old results periodically
+        cleanup_old_results()
+
         logger.info(f"Received query: {query.model_dump()}")
         query_text = query.text
 
-        # Search for relevant documents - this part stays mostly the same
         start_time = time.time()
         if vector_store is None:
-            # Try to initialize vector store if it wasn't done at startup
             try:
                 vector_store = init_milvus_collection()
                 if vector_store is None:
@@ -483,13 +464,11 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Vector store initialization failed: {str(e)}")
 
-        # Create retriever with updated API
         retriever = vector_store.as_retriever(
             search_type="similarity",
             search_kwargs={"k": 5}
         )
 
-        # Run retrieval in thread pool
         def get_docs():
             return retriever.invoke(query_text)
 
@@ -497,25 +476,17 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         retrieved_text = [doc.page_content for doc in docs]
         logger.info(f"Vector search took {time.time() - start_time:.2f} seconds, found {len(retrieved_text)} chunks")
 
-        # Generate a request ID for this RAG request
         request_id = str(uuid.uuid4())
 
-        # For quick responses, try to process immediately with a short timeout
         try:
-            # Define the generation function
             def generate_with_timeout():
                 try:
-                    # If model_type is provided, use the specified RAG model
                     if query.model_type:
                         try:
-                            # Get model config or use empty dict
                             model_config = query.configuration or {}
-                            # Get the RAG model instance
                             rag_model = RAGModelRegistry.get_model(query.model_type, **model_config)
-                            # Generate output using the model
                             return rag_model.generate_output(retrieved_text, query_text)
                         except ValueError as e:
-                            # Handle unknown model error
                             logger.error(f"Unknown RAG model {query.model_type}: {e}")
                             error_response = {
                                 "compliance_status": "Error",
@@ -524,7 +495,6 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                             }
                             return json.dumps(error_response, indent=2)
                         except Exception as e:
-                            # Handle other errors
                             logger.error(f"Error using specified RAG model {query.model_type}: {e}")
                             logger.error(traceback.format_exc())
                             error_response = {
@@ -534,13 +504,30 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                             }
                             return json.dumps(error_response, indent=2)
                     else:
-                        # Use default model selection logic
-                        # [This code stays the same]
-                        pass
+                        # Use default model selection logic - fallback to first available model
+                        available_models = RAGModelRegistry.list_models()
+                        if available_models:
+                            default_model_type = available_models[0]
+                            try:
+                                rag_model = RAGModelRegistry.get_model(default_model_type)
+                                return rag_model.generate_output(retrieved_text, query_text)
+                            except Exception as e:
+                                error_response = {
+                                    "compliance_status": "Error",
+                                    "violated_regulations": [],
+                                    "explanation": f"Error using default RAG model {default_model_type}: {str(e)}"
+                                }
+                                return json.dumps(error_response, indent=2)
+                        else:
+                            error_response = {
+                                "compliance_status": "Error",
+                                "violated_regulations": [],
+                                "explanation": "No RAG models available"
+                            }
+                            return json.dumps(error_response, indent=2)
                 except Exception as e:
                     logger.error(f"Error in generate function: {e}")
                     logger.error(traceback.format_exc())
-                    # Return error message
                     error_response = {
                         "compliance_status": "Error",
                         "violated_regulations": [],
@@ -548,28 +535,26 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                     }
                     return json.dumps(error_response, indent=2)
 
-            # Try to run with a short timeout first
+            # Try with a shorter timeout for quick responses
             output = await asyncio.wait_for(
-                run_in_threadpool(generate_with_timeout),
-                timeout=5.0  # Quick check to see if it completes fast
+                asyncio.get_event_loop().run_in_executor(_thread_pool, generate_with_timeout),
+                timeout=5.0
             )
             logger.info(f"Immediate processing succeeded in less than 5 seconds")
             return {"outputs": output}
 
         except asyncio.TimeoutError:
-            # If it takes longer than our quick timeout, switch to background processing
             logger.info(
                 f"Request will take longer than 5 seconds, switching to background processing with ID {request_id}")
 
-            # Store initial state
-            _rag_results_store[request_id] = {
-                "status": "processing",
-                "start_time": time.time(),
-                "output": None,
-                "error": None
-            }
+            with _store_cleanup_lock:
+                _rag_results_store[request_id] = {
+                    "status": "processing",
+                    "start_time": time.time(),
+                    "output": None,
+                    "error": None
+                }
 
-            # Add the task to background processing
             background_tasks.add_task(
                 _process_rag_request_background,
                 request_id=request_id,
@@ -579,7 +564,6 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                 query_text=query_text
             )
 
-            # Return the request ID for polling
             return {
                 "status": "processing",
                 "request_id": request_id,
@@ -592,7 +576,6 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# Add a new background processing function
 async def _process_rag_request_background(
         request_id: str,
         model_type: str,
@@ -600,39 +583,46 @@ async def _process_rag_request_background(
         retrieved_text: List[str],
         query_text: str
 ):
-    """Process a RAG request in the background."""
+    """Process a RAG request in the background with proper error handling."""
     try:
-        # Get the RAG model
-        rag_model = RAGModelRegistry.get_model(model_type, **model_config)
+        if model_type:
+            rag_model = RAGModelRegistry.get_model(model_type, **model_config)
+        else:
+            # Use first available model as default
+            available_models = RAGModelRegistry.list_models()
+            if not available_models:
+                raise Exception("No RAG models available")
+            rag_model = RAGModelRegistry.get_model(available_models[0])
 
-        # Generate output
         output = rag_model.generate_output(retrieved_text, query_text)
 
-        # Store the result
-        _rag_results_store[request_id] = {
-            "status": "completed",
-            "output": output,
-            "end_time": time.time(),
-            "processing_time": time.time() - _rag_results_store[request_id]["start_time"]
-        }
+        with _store_cleanup_lock:
+            if request_id in _rag_results_store:  # Check if still exists
+                start_time = _rag_results_store[request_id].get("start_time", time.time())
+                _rag_results_store[request_id] = {
+                    "status": "completed",
+                    "output": output,
+                    "end_time": time.time(),
+                    "processing_time": time.time() - start_time
+                }
 
-        logger.info(f"Background processing completed for request {request_id} in "
-                    f"{_rag_results_store[request_id]['processing_time']:.2f} seconds")
+        logger.info(f"Background processing completed for request {request_id}")
 
     except Exception as e:
         logger.error(f"Error in background processing for request {request_id}: {e}")
         logger.error(traceback.format_exc())
 
-        # Store the error
-        _rag_results_store[request_id] = {
-            "status": "error",
-            "error": str(e),
-            "end_time": time.time(),
-            "processing_time": time.time() - _rag_results_store[request_id]["start_time"]
-        }
+        with _store_cleanup_lock:
+            if request_id in _rag_results_store:  # Check if still exists
+                start_time = _rag_results_store[request_id].get("start_time", time.time())
+                _rag_results_store[request_id] = {
+                    "status": "error",
+                    "error": str(e),
+                    "end_time": time.time(),
+                    "processing_time": time.time() - start_time
+                }
 
 
-# Add a status endpoint for polling
 @rag_router.get("/status/{request_id}")
 async def get_rag_status(request_id: str):
     """Get the status of a RAG request."""
@@ -641,11 +631,14 @@ async def get_rag_status(request_id: str):
 
     result = _rag_results_store[request_id]
 
-    # Clean up old results after returning (if complete or error)
+    # Clean up completed results after a delay
     if result["status"] in ["completed", "error"]:
-        # Schedule cleanup after response is sent
-        background_tasks = BackgroundTasks()
-        background_tasks.add_task(lambda: _rag_results_store.pop(request_id, None))
+        def delayed_cleanup():
+            time.sleep(60)  # Wait 1 minute before cleanup
+            with _store_cleanup_lock:
+                _rag_results_store.pop(request_id, None)
+
+        threading.Thread(target=delayed_cleanup, daemon=True).start()
 
     return result
 
@@ -702,20 +695,9 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
 
 @rag_router.post("/upload-pdf")
 async def upload_pdf(file: UploadFile = File(...)):
-    """
-    Upload a PDF document to the RAG knowledge base.
-
-    Args:
-        file: The PDF file to upload
-
-    Returns:
-        JSON response with upload status
-    """
+    """Upload a PDF document to the RAG knowledge base."""
     try:
-        # Use a new collection name to avoid conflicts
         collection_name = "ComplyAI_Direct"
-
-        # Read the file
         pdf_content = await file.read()
 
         # Open PDF with PyMuPDF
@@ -738,47 +720,40 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         # Generate embeddings
         embeddings = [get_embeddings_model().embed_query(doc.page_content) for doc in docs]
-        ids = [i for i in range(len(docs))]  # Using sequential integer IDs
-        texts = [doc.page_content for doc in docs]  # Text content
+        ids = [i for i in range(len(docs))]
+        texts = [doc.page_content for doc in docs]
 
-        # Milvus collection setup for PDF upload.
-        # This will use the global 'default' Milvus connection established during application startup.
+        # Milvus collection setup for PDF upload
         from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
+        from framework.utils.container_utils import get_service_host
 
-        # Connection parameters for Langchain's MilvusVectorStore client.
-        # The actual pymilvus connection is the global 'default' one.
         milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")
         milvus_port_lc = os.getenv("MILVUS_PORT", "19530")
 
         logger.info(f"Managing collection '{collection_name}' using the global 'default' Milvus connection.")
 
-        # Verify the global 'default' connection is available.
+        # Verify the global 'default' connection is available
         if "default" not in connections.list_connections():
-            logger.error(
-                f"Milvus 'default' connection is not available for PDF upload. This indicates a problem with the initial connection in lifespan.")
-            # Attempt to re-establish the connection as a last resort.
-            # This should ideally not be necessary if lifespan connection is robust.
-            milvus_host_global = get_service_host("milvus", "localhost")  # Using get_service_host for consistency
+            logger.error("Milvus 'default' connection is not available for PDF upload.")
+            milvus_host_global = get_service_host("milvus", "localhost")
             milvus_port_global = os.environ.get("MILVUS_PORT", "19530")
             logger.warning(
-                f"Attempting to re-establish Milvus 'default' connection to {milvus_host_global}:{milvus_port_global} from /rag/upload-pdf.")
+                f"Attempting to re-establish Milvus 'default' connection to {milvus_host_global}:{milvus_port_global}")
             try:
                 connections.connect("default", host=milvus_host_global, port=milvus_port_global)
-                logger.info(f"Successfully re-established Milvus 'default' connection from /rag/upload-pdf.")
+                logger.info(f"Successfully re-established Milvus 'default' connection.")
             except Exception as recon_e:
-                logger.error(f"Failed to re-establish Milvus 'default' connection from /rag/upload-pdf: {recon_e}")
+                logger.error(f"Failed to re-establish Milvus 'default' connection: {recon_e}")
                 raise HTTPException(status_code=500, detail=f"Milvus connection failed: {recon_e}")
         else:
             logger.info(f"Confirmed global 'default' Milvus connection is active for collection '{collection_name}'.")
 
-        # Check if collection exists and create if not, explicitly using the 'default' connection alias
+        # Check if collection exists and create if not
         if utility.has_collection(collection_name, using="default"):
-            logger.info(
-                f"Collection '{collection_name}' already exists. Dropping it for a fresh upload using 'default' connection.")
+            logger.info(f"Collection '{collection_name}' already exists. Dropping it for a fresh upload.")
             utility.drop_collection(collection_name, using="default")
         else:
-            logger.info(
-                f"Collection '{collection_name}' does not exist. It will be created using 'default' connection.")
+            logger.info(f"Collection '{collection_name}' does not exist. It will be created.")
 
         # Define schema
         fields = [
@@ -790,21 +765,21 @@ async def upload_pdf(file: UploadFile = File(...)):
         # Create schema
         schema = CollectionSchema(fields=fields, description="PDF content collection")
 
-        # Create collection, explicitly using the 'default' connection alias
+        # Create collection
         milvus_collection = Collection(
             name=collection_name,
             schema=schema,
-            using="default",  # Use the global 'default' connection
+            using="default",
             shards_num=2
         )
-        logger.info(f"Created new collection: '{collection_name}' using 'default' connection.")
+        logger.info(f"Created new collection: '{collection_name}'.")
 
         # Insert data
-        entities = [ids, texts, embeddings]  # 'texts' should be List[str]
-        insert_result = milvus_collection.insert(entities)  # This will use the collection's default alias ('default')
+        entities = [ids, texts, embeddings]
+        insert_result = milvus_collection.insert(entities)
         logger.info(f"Insertion result for '{collection_name}': {insert_result}")
 
-        # Create index, explicitly using the 'default' connection alias
+        # Create index
         milvus_collection.create_index(
             field_name="vector",
             index_params={
@@ -812,28 +787,24 @@ async def upload_pdf(file: UploadFile = File(...)):
                 "metric_type": "L2",
                 "params": {"nlist": 128}
             },
-            using="default"  # Explicitly use the 'default' connection alias
+            using="default"
         )
-        logger.info(f"Created index on vector field for collection '{collection_name}' using 'default' connection.")
+        logger.info(f"Created index on vector field for collection '{collection_name}'.")
 
-        # Load collection to memory for searching, explicitly using the 'default' connection alias
-        milvus_collection.load(using="default")  # Explicitly use the 'default' connection alias
-        logger.info(f"Collection '{collection_name}' loaded into memory using 'default' connection.")
+        # Load collection to memory for searching
+        milvus_collection.load(using="default")
+        logger.info(f"Collection '{collection_name}' loaded into memory.")
 
-        # Update the global vector_store.
-        # This means that after an upload, the global vector_store points to `ComplyAI_Direct`.
-        # This behavior is preserved as per the original code logic.
+        # Update the global vector_store
         global vector_store
         embeddings_model_instance = get_embeddings_model()
         vector_store = MilvusVectorStore(
             embedding_function=embeddings_model_instance,
-            collection_name=collection_name,  # Now ComplyAI_Direct
+            collection_name=collection_name,
             connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
-            # Instruct Langchain to use the 'default' alias
             text_field="metadata"
         )
-        logger.info(
-            f"Global vector_store updated to use collection '{collection_name}' via 'default' connection alias.")
+        logger.info(f"Global vector_store updated to use collection '{collection_name}'.")
 
         return {"status": "success", "inserted": len(ids)}
 
@@ -849,12 +820,7 @@ app.include_router(rag_router)
 
 @app.get("/api/rag/models")
 async def get_rag_models():
-    """
-    Get available RAG models with their configuration options.
-
-    Returns:
-        JSON response with available models and their configuration schemas
-    """
+    """Get available RAG models with their configuration options."""
     try:
         models = RAGModelRegistry.list_models()
         model_info = []
@@ -892,7 +858,7 @@ class TestRequest(BaseModel):
     configuration: Dict[str, Any]
     prompt: str
     selected_tests: List[str]
-    rag_configuration: Optional[Dict[str, Any]] = None  # Accept dict instead of model
+    rag_configuration: Optional[Dict[str, Any]] = None
 
 
 class PromptLoadRequest(BaseModel):
@@ -917,13 +883,11 @@ async def get_evaluators():
                 "version": metadata.version,
                 "category": metadata.category,
                 "tags": metadata.tags,
-                # Add new metadata fields
                 "output_format": getattr(metadata, "output_format", "default"),
                 "primary_output_key": getattr(metadata, "primary_output_key", "score"),
                 "display_fields": getattr(metadata, "display_fields", []),
                 "risk_thresholds": getattr(metadata, "risk_thresholds",
                                            {"high": 50, "medium": 20, "low": 0}),
-                # Add the missing supports_rag property
                 "supports_rag": getattr(metadata, "supports_rag", False)
             })
         except Exception as e:
@@ -995,15 +959,7 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 @app.post("/api/test")
 async def run_test(request: TestRequest):
-    """
-    Run tests on an LLM using selected evaluators.
-
-    Args:
-        request: The test request containing model, prompt, and evaluator selection
-
-    Returns:
-        Test results with metrics and interpretations
-    """
+    """Run tests on an LLM using selected evaluators."""
     try:
         llm = Registry.get_llm(request.model_type)
 
@@ -1125,7 +1081,6 @@ async def run_test(request: TestRequest):
         )
 
 
-# Get available prompt files
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
     """Get list of available prompt files from the examples directory."""
@@ -1181,14 +1136,13 @@ async def get_available_prompt_files():
         }
 
 
-# New route to support system-aware batch testing
 @app.post("/api/test/batch")
 async def run_batch_test(request: dict):
     """Run tests on multiple models with better error handling."""
     try:
         # Extract and validate request parameters
         model_ids = request.get("model_ids", [])
-        system_id = request.get("system_id")  # New system_id parameter
+        system_id = request.get("system_id")
         configuration = request.get("configuration", {})
         prompts = request.get("prompts", [])
         selected_tests = request.get("selected_tests", [])
@@ -1208,7 +1162,7 @@ async def run_batch_test(request: dict):
         for model_id in model_ids:
             model_result = {
                 "model_id": model_id,
-                "system_id": system_id,  # Include system_id in results
+                "system_id": system_id,
                 "prompts": [],
                 "error": None
             }
@@ -1331,65 +1285,56 @@ def api_root():
 
 
 # Milvus Health Check Endpoint
-from pymilvus import connections as MilvusConnections  # Explicit import for clarity in this function
-from pymilvus import utility as MilvusUtility  # Explicit import
+from pymilvus import connections as MilvusConnections
+from pymilvus import utility as MilvusUtility
 
 
 @app.get("/api/health/milvus")
 async def milvus_health_check():
-    """
-    Checks the health of the Milvus connection and related components.
-    """
-    global vector_store  # To check its initialization status
-    global COLLECTION_NAME  # To check if the main collection exists
+    """Checks the health of the Milvus connection and related components."""
+    global vector_store
+    global COLLECTION_NAME
 
     try:
         # Check 1: Has the 'default' Milvus connection alias been configured?
         conn_addr = MilvusConnections.get_connection_addr('default')
         if not conn_addr or 'host' not in conn_addr or 'port' not in conn_addr:
-            # This case should ideally not happen if lifespan connection setup was attempted
-            logger.error(
-                "Milvus health check: 'default' connection alias not found or improperly configured in pymilvus.")
+            logger.error("Milvus health check: 'default' connection alias not found or improperly configured.")
             raise Exception("Milvus 'default' connection alias not found or improperly configured.")
 
         logger.info(
             f"Milvus health check: 'default' connection alias is configured for {conn_addr['host']}:{conn_addr['port']}.")
 
-        # Check 2: Was the vector_store (which uses Milvus) initialized successfully at startup?
+        # Check 2: Was the vector_store initialized successfully at startup?
         if vector_store is None:
-            logger.error(
-                "Milvus health check: vector_store is not initialized. This indicates a potential issue with Milvus service during application startup or collection initialization.")
+            logger.error("Milvus health check: vector_store is not initialized.")
             raise Exception("vector_store is not initialized, indicating a potential issue with Milvus during startup.")
 
         logger.info("Milvus health check: Global vector_store object is initialized.")
 
-        # Check 3: Can we interact with the Milvus server? Check if the main collection exists.
-        # This is a more direct check of server responsiveness.
-        # This assumes that COLLECTION_NAME should exist if the system is healthy post-initialization.
+        # Check 3: Can we interact with the Milvus server?
         collection_exists = MilvusUtility.has_collection(COLLECTION_NAME, using="default")
         if collection_exists:
             logger.info(f"Milvus health check: Successfully confirmed existence of collection '{COLLECTION_NAME}'.")
         else:
-            # Depending on application logic, this might be a warning or an error.
-            # If the collection is dynamically created and might not exist at times, this is a warning.
-            # If it's expected to always exist after startup, this could be an error.
-            # For a health check, if vector_store is initialized but the collection is gone, it's a degraded state.
-            logger.warning(
-                f"Milvus health check: Main application collection '{COLLECTION_NAME}' does not exist. This might be an issue if it's expected to be present.")
-            # For now, let's consider this a soft failure or warning, as long as vector_store was init.
-            # If this is critical, an exception should be raised here.
-            # raise Exception(f"Main collection '{COLLECTION_NAME}' not found, though vector_store was initialized.")
+            logger.warning(f"Milvus health check: Main application collection '{COLLECTION_NAME}' does not exist.")
 
-        # If all checks pass to this point, consider it healthy.
-        return {"status": "ok", "message": "Milvus connection appears healthy, vector_store is initialized.",
-                "collection_name": COLLECTION_NAME, "collection_exists": collection_exists}
+        return {
+            "status": "ok",
+            "message": "Milvus connection appears healthy, vector_store is initialized.",
+            "collection_name": COLLECTION_NAME,
+            "collection_exists": collection_exists
+        }
 
     except Exception as e:
-        logger.error(f"Milvus health check failed: {str(e)}", exc_info=True)  # Log with stack trace
+        logger.error(f"Milvus health check failed: {str(e)}", exc_info=True)
         return JSONResponse(
-            status_code=503,  # Service Unavailable
-            content={"status": "error", "message": "Milvus connection unhealthy or error during health check.",
-                     "details": str(e)}
+            status_code=503,
+            content={
+                "status": "error",
+                "message": "Milvus connection unhealthy or error during health check.",
+                "details": str(e)
+            }
         )
 
 
@@ -1470,4 +1415,13 @@ def debug_gpu():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000, workers=1)  # Reduced workers to 1 for simplicity
+    # Run with single worker and proper signal handling
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=8000,
+        workers=1,
+        loop="asyncio",
+        access_log=False,  # Reduce logging overhead
+        server_header=False
+    )

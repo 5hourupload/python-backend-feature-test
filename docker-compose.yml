@@ -13,29 +13,40 @@ services:
       - MILVUS_HOST=host.docker.internal
       - MILVUS_PORT=19530
       - DOCKER_CONTAINER=1
-      - CUDA_VISIBLE_DEVICES=all
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      # Memory safety settings
+      - MALLOC_CHECK_=0
+      - MALLOC_PERTURB_=0
+      - PYTHONMALLOC=malloc
+      - OMP_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - TOKENIZERS_PARALLELISM=false
     volumes:
       - ./framework:/app/framework
       - ./test_cases:/app/test_cases
       - model_cache:/app/cache
+      - ./logs:/app/logs
     restart: unless-stopped
+    # Memory and resource limits
+    mem_limit: 4g
+    memswap_limit: 4g
+    shm_size: 1g
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      stack:
+        soft: 67108864
+        hard: 67108864
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/docs"]
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/api', timeout=10)"]
       interval: 30s
       timeout: 10s
       retries: 5
       start_period: 60s
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # Add init to handle zombie processes
+    init: true
 
 volumes:
   model_cache:
