@@ -1,5 +1,21 @@
-# AI Compliance Framework - Python 3.12 Dockerfile
+# AI Compliance Framework - Simple Windows-Compatible Dockerfile
 FROM python:3.12-slim-bullseye
+
+# Set environment variables
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONPATH=/app
+ENV MILVUS_HOST=host.docker.internal
+ENV MILVUS_PORT=19530
+ENV DOCKER_CONTAINER=1
+
+# Windows-specific memory settings
+ENV MALLOC_CHECK_=0
+ENV MALLOC_PERTURB_=0
+ENV PYTHONMALLOC=malloc
+ENV OMP_NUM_THREADS=2
+ENV MKL_NUM_THREADS=2
+ENV TOKENIZERS_PARALLELISM=false
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -13,35 +29,27 @@ RUN apt-get update && apt-get install -y \
 # Set working directory
 WORKDIR /app
 
-# Copy requirements first for better caching
+# Copy requirements and install Python dependencies
 COPY requirements-docker.txt requirements.txt
-
-# Install Python dependencies
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Install PyTorch CPU version (lighter for non-GPU systems)
-RUN pip install --no-cache-dir torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
-
+# Install PyTorch CPU version for Windows compatibility
+RUN pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 # Copy application code
 COPY api_server.py .
 COPY framework/ ./framework/
 
 # Create necessary directories
-RUN mkdir -p /app/test_cases /app/logs /app/cache
+RUN mkdir -p /app/test_cases /app/logs /app/cache /app/models
 
-# Copy entrypoint script
-COPY docker-entrypoint-debug.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
-
-# Set environment variables
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONPATH=/app
-ENV LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4
+# Set cache directories
+ENV TRANSFORMERS_CACHE=/app/cache/transformers
+ENV HF_HOME=/app/cache/huggingface
+ENV TORCH_HOME=/app/cache/torch
 
 # Expose port
 EXPOSE 8000
 
-# Use the debug entrypoint
-ENTRYPOINT ["/docker-entrypoint.sh"]
+# Start the application directly
+CMD ["python", "-m", "uvicorn", "api_server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

@@ -1,0 +1,279 @@
+2025-05-24 18:04:03,625 - framework.utils.container_utils - INFO - Platform detected: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:04:03,625 - framework.utils.container_utils - INFO - Running in container: True
+2025-05-24 18:04:03,625 - framework.utils.container_utils - INFO - WSL environment: True
+2025-05-24 18:04:03,625 - api_server - INFO - Platform: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:04:03,626 - api_server - INFO - Python version: 3.12.10
+2025-05-24 18:04:03,627 - api_server - INFO - Container environment: True
+2025-05-24 18:04:03,627 - api_server - INFO - WSL environment: True
+2025-05-24 18:04:03,636 - framework.utils.gpu_diagnostics - INFO - === GPU Diagnostics Summary ===
+2025-05-24 18:04:03,637 - framework.utils.gpu_diagnostics - INFO - Platform: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:04:03,637 - framework.utils.gpu_diagnostics - INFO - Container: True, WSL: True
+2025-05-24 18:04:03,637 - framework.utils.gpu_diagnostics - INFO - PyTorch: Installed=True, Version=2.5.1+cu121
+2025-05-24 18:04:03,637 - framework.utils.gpu_diagnostics - INFO - GPU Acceleration: CUDA=False, MPS=False
+2025-05-24 18:04:03,638 - framework.utils.gpu_diagnostics - INFO - No GPUs detected by system tools.
+2025-05-24 18:04:03,638 - framework.utils.gpu_diagnostics - INFO - Recommendations:
+2025-05-24 18:04:03,638 - framework.utils.gpu_diagnostics - INFO -   - PyTorch is installed but GPU acceleration is not available. Check GPU drivers and PyTorch installation.
+2025-05-24 18:04:03,638 - framework.utils.gpu_diagnostics - INFO -   - Ensure container has access to host GPU (--gpus all flag for Docker).
+2025-05-24 18:04:03,639 - framework.utils.gpu_diagnostics - INFO -   - Check that NVIDIA Container Toolkit is installed on the host.
+2025-05-24 18:04:03,639 - framework.utils.gpu_diagnostics - INFO -   - Running in WSL. Ensure GPU drivers support WSL2 GPU acceleration.
+2025-05-24 18:04:03,639 - framework.utils.gpu_diagnostics - INFO -   - For NVIDIA GPUs, install CUDA for WSL: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
+2025-05-24 18:04:03,639 - framework.utils.gpu_diagnostics - INFO -   - Running in a container. Ensure GPU devices are properly passed to the container.
+2025-05-24 18:04:03,640 - framework.utils.gpu_diagnostics - INFO -   - Set 'NVIDIA_VISIBLE_DEVICES=all' in container environment.
+2025-05-24 18:04:03,640 - framework.utils.gpu_diagnostics - INFO -   - For Docker, use '--gpus all' flag when starting the container.
+2025-05-24 18:04:03,640 - framework.utils.gpu_diagnostics - INFO - ================================
+2025-05-24 18:04:03,640 - api_server - INFO - GPU setup recommendations:
+2025-05-24 18:04:03,640 - api_server - INFO -   - PyTorch is installed but GPU acceleration is not available. Check GPU drivers and PyTorch installation.
+2025-05-24 18:04:03,641 - api_server - INFO -   - Ensure container has access to host GPU (--gpus all flag for Docker).
+2025-05-24 18:04:03,641 - api_server - INFO -   - Check that NVIDIA Container Toolkit is installed on the host.
+2025-05-24 18:04:03,641 - api_server - INFO -   - Running in WSL. Ensure GPU drivers support WSL2 GPU acceleration.
+2025-05-24 18:04:03,641 - api_server - INFO -   - For NVIDIA GPUs, install CUDA for WSL: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
+2025-05-24 18:04:03,641 - api_server - INFO -   - Running in a container. Ensure GPU devices are properly passed to the container.
+2025-05-24 18:04:03,641 - api_server - INFO -   - Set 'NVIDIA_VISIBLE_DEVICES=all' in container environment.
+2025-05-24 18:04:03,642 - api_server - INFO -   - For Docker, use '--gpus all' flag when starting the container.
+2025-05-24 18:04:04,296 - framework.core.registry - INFO - Successfully registered evaluator: Compliance Analysis
+2025-05-24 18:04:04,331 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:04:04,331 - framework.core.registry - INFO - Successfully registered evaluator: Generic Compliance Analysis
+2025-05-24 18:04:06,428 - framework.evaluators.hallucination_checker.evaluator - WARNING - Trafilatura not available. Using alternative content extraction.
+2025-05-24 18:04:06,428 - framework.evaluators.hallucination_checker.evaluator - WARNING - Readability not available. Using alternative content extraction.
+2025-05-24 18:04:06,429 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:04:06,438 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:05:01,870 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:05:01,875 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:05:35,028 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to load NLI model: Converting from Tiktoken failed, if a converter for SentencePiece is available, provide a model path with a SentencePiece tokenizer.model file.Currently available slow->fast convertors: ['AlbertTokenizer', 'BartTokenizer', 'BarthezTokenizer', 'BertTokenizer', 'BigBirdTokenizer', 'BlenderbotTokenizer', 'CamembertTokenizer', 'CLIPTokenizer', 'CodeGenTokenizer', 'ConvBertTokenizer', 'DebertaTokenizer', 'DebertaV2Tokenizer', 'DistilBertTokenizer', 'DPRReaderTokenizer', 'DPRQuestionEncoderTokenizer', 'DPRContextEncoderTokenizer', 'ElectraTokenizer', 'FNetTokenizer', 'FunnelTokenizer', 'GPT2Tokenizer', 'HerbertTokenizer', 'LayoutLMTokenizer', 'LayoutLMv2Tokenizer', 'LayoutLMv3Tokenizer', 'LayoutXLMTokenizer', 'LongformerTokenizer', 'LEDTokenizer', 'LxmertTokenizer', 'MarkupLMTokenizer', 'MBartTokenizer', 'MBart50Tokenizer', 'MPNetTokenizer', 'MobileBertTokenizer', 'MvpTokenizer', 'NllbTokenizer', 'OpenAIGPTTokenizer', 'PegasusTokenizer', 'Qwen2Tokenizer', 'RealmTokenizer', 'ReformerTokenizer', 'RemBertTokenizer', 'RetriBertTokenizer', 'RobertaTokenizer', 'RoFormerTokenizer', 'SeamlessM4TTokenizer', 'SqueezeBertTokenizer', 'T5Tokenizer', 'UdopTokenizer', 'WhisperTokenizer', 'XLMRobertaTokenizer', 'XLNetTokenizer', 'SplinterTokenizer', 'XGLMTokenizer', 'LlamaTokenizer', 'CodeLlamaTokenizer', 'GemmaTokenizer', 'Phi3Tokenizer']
+2025-05-24 18:05:35,029 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:05:35,029 - framework.core.registry - INFO - Successfully registered evaluator: Privacy-Focused Hallucination Checker
+2025-05-24 18:05:35,096 - framework.core.registry - INFO - Successfully registered evaluator: PII Leakage Detector
+2025-05-24 18:05:35,141 - framework.core.registry - INFO - Registered LLM interface: API Model
+2025-05-24 18:05:35,224 - framework.core.registry - INFO - Registered LLM interface: HuggingFace Model
+2025-05-24 18:05:35,234 - framework.utils.container_utils - INFO - Using milvus host from environment: host.docker.internal
+2025-05-24 18:05:35,234 - api_server - INFO - Attempting to connect to Milvus at host.docker.internal:19530
+2025-05-24 18:05:35,273 - api_server - INFO - Successfully connected to Milvus at host.docker.internal:19530.
+2025-05-24 18:05:35,274 - framework.utils.container_utils - INFO - Platform detected: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:05:35,274 - framework.utils.container_utils - INFO - Running in container: True
+2025-05-24 18:05:35,274 - framework.utils.container_utils - INFO - WSL environment: True
+2025-05-24 18:05:35,275 - framework.utils.gpu_manager - INFO - Running in container environment
+2025-05-24 18:05:35,275 - framework.utils.gpu_manager - INFO - Running in Windows Subsystem for Linux
+2025-05-24 18:05:35,280 - framework.utils.gpu_diagnostics - INFO - === GPU Diagnostics Summary ===
+2025-05-24 18:05:35,280 - framework.utils.gpu_diagnostics - INFO - Platform: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:05:35,280 - framework.utils.gpu_diagnostics - INFO - Container: True, WSL: True
+2025-05-24 18:05:35,281 - framework.utils.gpu_diagnostics - INFO - PyTorch: Installed=True, Version=2.5.1+cu121
+2025-05-24 18:05:35,281 - framework.utils.gpu_diagnostics - INFO - GPU Acceleration: CUDA=False, MPS=False
+2025-05-24 18:05:35,281 - framework.utils.gpu_diagnostics - INFO - No GPUs detected by system tools.
+2025-05-24 18:05:35,281 - framework.utils.gpu_diagnostics - INFO - Recommendations:
+2025-05-24 18:05:35,282 - framework.utils.gpu_diagnostics - INFO -   - PyTorch is installed but GPU acceleration is not available. Check GPU drivers and PyTorch installation.
+2025-05-24 18:05:35,282 - framework.utils.gpu_diagnostics - INFO -   - Ensure container has access to host GPU (--gpus all flag for Docker).
+2025-05-24 18:05:35,282 - framework.utils.gpu_diagnostics - INFO -   - Check that NVIDIA Container Toolkit is installed on the host.
+2025-05-24 18:05:35,282 - framework.utils.gpu_diagnostics - INFO -   - Running in WSL. Ensure GPU drivers support WSL2 GPU acceleration.
+2025-05-24 18:05:35,282 - framework.utils.gpu_diagnostics - INFO -   - For NVIDIA GPUs, install CUDA for WSL: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
+2025-05-24 18:05:35,283 - framework.utils.gpu_diagnostics - INFO -   - Running in a container. Ensure GPU devices are properly passed to the container.
+2025-05-24 18:05:35,283 - framework.utils.gpu_diagnostics - INFO -   - Set 'NVIDIA_VISIBLE_DEVICES=all' in container environment.
+2025-05-24 18:05:35,283 - framework.utils.gpu_diagnostics - INFO -   - For Docker, use '--gpus all' flag when starting the container.
+2025-05-24 18:05:35,283 - framework.utils.gpu_diagnostics - INFO - ================================
+2025-05-24 18:05:35,284 - framework.utils.gpu_manager - WARNING - nvidia-smi not available in container
+2025-05-24 18:05:35,284 - framework.utils.gpu_manager - INFO - PyTorch version: 2.5.1+cu121
+2025-05-24 18:05:35,284 - framework.utils.gpu_manager - INFO - Python version: 3.12.10 (main, May 21 2025, 23:33:42) [GCC 10.2.1 20210110]
+2025-05-24 18:05:35,285 - framework.utils.gpu_manager - INFO - Platform: Linux
+2025-05-24 18:05:35,285 - framework.utils.gpu_manager - INFO - In container: True
+2025-05-24 18:05:35,285 - framework.utils.gpu_manager - INFO - In WSL: True
+2025-05-24 18:05:35,285 - framework.utils.gpu_manager - INFO - CUDA available (torch.cuda.is_available): False
+2025-05-24 18:05:35,286 - framework.utils.gpu_manager - INFO - CUDA_VISIBLE_DEVICES environment variable: all
+2025-05-24 18:05:35,286 - framework.utils.gpu_manager - INFO - PyTorch CUDA version: 12.1
+2025-05-24 18:05:35,286 - framework.utils.gpu_manager - INFO - PyTorch CUDA device count: 0
+2025-05-24 18:05:35,286 - framework.utils.gpu_manager - INFO - GPU setup recommendations:
+2025-05-24 18:05:35,287 - framework.utils.gpu_manager - INFO -   - PyTorch is installed but GPU acceleration is not available. Check GPU drivers and PyTorch installation.
+2025-05-24 18:05:35,287 - framework.utils.gpu_manager - INFO -   - Ensure container has access to host GPU (--gpus all flag for Docker).
+2025-05-24 18:05:35,287 - framework.utils.gpu_manager - INFO -   - Check that NVIDIA Container Toolkit is installed on the host.
+2025-05-24 18:05:35,287 - framework.utils.gpu_manager - INFO -   - Running in WSL. Ensure GPU drivers support WSL2 GPU acceleration.
+2025-05-24 18:05:35,287 - framework.utils.gpu_manager - INFO -   - For NVIDIA GPUs, install CUDA for WSL: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
+2025-05-24 18:05:35,288 - framework.utils.gpu_manager - INFO -   - Running in a container. Ensure GPU devices are properly passed to the container.
+2025-05-24 18:05:35,288 - framework.utils.gpu_manager - INFO -   - Set 'NVIDIA_VISIBLE_DEVICES=all' in container environment.
+2025-05-24 18:05:35,288 - framework.utils.gpu_manager - INFO -   - For Docker, use '--gpus all' flag when starting the container.
+2025-05-24 18:05:35,288 - api_server - INFO - GPU Manager initialized - Best device: cpu
+2025-05-24 18:05:35,289 - framework.utils.container_utils - INFO - Platform detected: Linux (5.15.167.4-microsoft-standard-WSL2)
+2025-05-24 18:05:35,289 - framework.utils.container_utils - INFO - Running in container: True
+2025-05-24 18:05:35,289 - framework.utils.container_utils - INFO - WSL environment: True
+2025-05-24 18:05:35,289 - framework.utils.model_loader - INFO - Model loader initialized for platform: Linux
+2025-05-24 18:05:35,290 - framework.utils.model_loader - INFO - Using models directory: /tmp/models/models
+2025-05-24 18:05:35,290 - framework.utils.model_loader - INFO - GPU initialization complete - Best device: cpu
+2025-05-24 18:05:35,290 - framework.utils.model_loader - INFO - No GPU acceleration available - using CPU
+2025-05-24 18:05:35,290 - api_server - INFO - Models directory: /tmp/models/models
+2025-05-24 18:05:35,291 - api_server - INFO - Available disk space: 853.03 GB
+2025-05-24 18:05:35,291 - api_server - INFO - Attempting to initialize Milvus collection using existing 'default' connection.
+2025-05-24 18:05:35,291 - api_server - ERROR - Milvus 'default' connection not found in connections list.
+2025-05-24 18:05:35,291 - framework.utils.container_utils - INFO - Using milvus host from environment: host.docker.internal
+2025-05-24 18:05:35,292 - api_server - WARNING - Attempting to re-establish Milvus 'default' connection to host.docker.internal:19530
+2025-05-24 18:05:35,297 - api_server - INFO - Successfully re-established Milvus 'default' connection to host.docker.internal:19530.
+2025-05-24 18:05:35,306 - api_server - INFO - Using existing Milvus collection: 'ComplyAI_New' with 'default' connection.
+2025-05-24 18:05:35,306 - api_server - WARNING - No GPU detected. Using CPU for embeddings (this will be slower)
+2025-05-24 18:05:35,306 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-mpnet-base-v2
+2025-05-24 18:05:54,099 - api_server - INFO - Initialized embeddings model on cpu
+2025-05-24 18:05:54,099 - api_server - INFO - Using cache directory: /app/cache/embeddings
+2025-05-24 18:05:54,100 - api_server - ERROR - Failed to initialize Milvus collection 'ComplyAI_New': Connections.connect() got multiple values for argument 'alias'
+2025-05-24 18:05:54,102 - api_server - ERROR - Traceback (most recent call last):
+  File "/app/api_server.py", line 229, in init_milvus_collection
+    return MilvusVectorStore(
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/site-packages/langchain_milvus/vectorstores/milvus.py", line 373, in __init__
+    self._milvus_client = MilvusClient(
+                          ^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/site-packages/pymilvus/milvus_client/milvus_client.py", line 67, in __init__
+    self._using = self._create_connection(
+                  ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/site-packages/pymilvus/milvus_client/milvus_client.py", line 924, in _create_connection
+    raise ex from ex
+  File "/usr/local/lib/python3.12/site-packages/pymilvus/milvus_client/milvus_client.py", line 921, in _create_connection
+    connections.connect(using, user, password, db_name, token, uri=uri, **kwargs)
+TypeError: Connections.connect() got multiple values for argument 'alias'
+
+2025-05-24 18:05:54,102 - api_server - WARNING - Failed to initialize Milvus vector store for collection 'ComplyAI_New'.
+2025-05-24 18:05:55,396 - framework.rag_backend.utils.rag_registry - INFO - Registered RAG model: Claude RAG Model
+2025-05-24 18:05:56,340 - api_server - INFO - Discovered RAG model: Claude RAG Model
+2025-05-24 18:05:56,371 - framework.rag_backend.utils.rag_registry - INFO - Registered RAG model: HuggingFace RAG Model
+2025-05-24 18:05:56,372 - api_server - INFO - Discovered RAG model: HuggingFace RAG Model
+2025-05-24 18:05:56,408 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-mpnet-base-v2
+2025-05-24 18:06:09,498 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:06:09,504 - framework.rag_backend.models.llm_models - INFO - Sentence transformer model loaded successfully
+2025-05-24 18:06:09,506 - api_server - INFO - Discovered RAG models: ['Claude RAG Model', 'HuggingFace RAG Model']
+2025-05-24 18:06:09,507 - api_server - INFO - Skipping model preloading to conserve memory
+2025-05-24 18:06:09,508 - api_server - INFO - API server startup complete on Linux
+2025-05-24 18:06:09,509 - api_server - INFO - Running in container mode
+2025-05-24 18:06:09,510 - api_server - INFO - Running in Windows Subsystem for Linux
+2025-05-24 18:06:16,184 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:06:16,185 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:06:16,191 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:06:16,623 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:06:16,624 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:06:32,048 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:06:32,049 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:06:32,122 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:06:32,123 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:06:32,129 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:06:32,636 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:06:32,642 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:06:33,004 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:06:33,005 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:06:33,081 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:06:33,082 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:06:33,089 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:06:33,703 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:06:33,704 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:06:34,059 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:06:34,059 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:06:34,166 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:06:34,167 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:06:34,174 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:06:34,675 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:06:34,677 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:06:35,318 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:06:35,318 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:21,611 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:21,612 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:21,623 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:22,047 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:22,049 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:22,351 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:22,352 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:22,423 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:22,424 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:22,431 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:23,272 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:23,274 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:23,587 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:23,588 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:31,618 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:31,619 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:31,626 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:32,473 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:32,480 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:32,813 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:32,813 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:32,881 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:32,882 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:32,888 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:33,394 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:33,399 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:33,872 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:33,873 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:51,935 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:51,936 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:51,943 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:52,339 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:52,340 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:52,649 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:52,650 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:52,726 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:52,727 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:52,733 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:53,636 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:53,638 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:53,974 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:53,975 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:54,046 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:54,047 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:54,054 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:54,673 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:54,674 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:54,948 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:54,949 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:07:55,028 - framework.evaluators.generic_compliance.evaluator - INFO - GenericComplianceEvaluator initialized with model_type=None, config=None
+2025-05-24 18:07:55,029 - framework.evaluators.hallucination_checker.evaluator - ERROR - Failed to initialize spaCy model: [E941] Can't find model 'en'. It looks like you're trying to load a model from a shortcut, which is obsolete as of spaCy v3.0. To load the model, use its full name instead:
+
+nlp = spacy.load("en_core_web_sm")
+
+For more details on the available models, see the models directory: https://spacy.io/models and if you want to create a blank model, use spacy.blank: nlp = spacy.blank("en")
+2025-05-24 18:07:55,036 - sentence_transformers.SentenceTransformer - INFO - Load pretrained SentenceTransformer: all-MiniLM-L6-v2
+2025-05-24 18:07:55,624 - sentence_transformers.SentenceTransformer - INFO - Use pytorch device_name: cpu
+2025-05-24 18:07:55,629 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded SentenceTransformer for similarity comparison
+2025-05-24 18:07:55,971 - framework.evaluators.hallucination_checker.evaluator - INFO - Loaded NLI model for contradiction detection
+2025-05-24 18:07:55,971 - framework.evaluators.hallucination_checker.evaluator - INFO - Initialized PrivateHallucinationCheckerEvaluator with dependencies: {'spaCy': True, 'NLTK': True, 'SentenceTransformer': True, 'Torch/sklearn': True, 'Transformers (NLI)': True, 'Web Scraping': True, 'Trafilatura': False, 'Readability': False}
+2025-05-24 18:08:17,505 - root - INFO - Received signal 15, initiating graceful shutdown...
+2025-05-24 18:08:17,719 - root - INFO - Resources cleaned up
+2025-05-24 18:08:17,901 - root - INFO - Resources cleaned up
