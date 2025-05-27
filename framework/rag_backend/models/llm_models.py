@@ -1,4 +1,7 @@
 # framework/rag_backend/models/llm_models.py
+# TODO: The functions query_local_huggingface_model and load_model use a global caching
+# mechanism (_model_cache). Future refactoring could integrate this with the
+# UnifiedModelAPI's HuggingFaceProvider, or adapt the caching strategy.
 import sys
 import time
 import traceback
@@ -33,7 +36,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Global cache and lock variables
+# Global cache and lock variables - Kept for load_model and query_local_huggingface_model
 _model_cache = {}
 _model_loading_lock = threading.Lock()
 _model_loading_in_progress = False
@@ -142,7 +145,9 @@ def preload_model_in_background(model_id: str = "google/gemma-3-1b-it") -> None:
     thread = threading.Thread(target=_preload, daemon=True)
     thread.start()
 
-
+# TODO: query_local_huggingface_model and load_model implement a global model caching strategy.
+# This needs to be reconciled if/when this function is refactored to use UnifiedLLM with HuggingFaceProvider.
+# For now, it remains as is.
 def query_local_huggingface_model(
         prompt: str,
         model_id: str = "google/gemma-3-1b-it",
@@ -378,48 +383,45 @@ YOUR JSON:
         return json.dumps(error_response, indent=2)
 
 
+from framework.api import get_unified_api # Import for UnifiedModelAPI
+
 # Import and configure gemini if the API key is available
-def query_gemini_flash(prompt, max_tokens=1024):
+def query_gemini_flash(prompt: str, max_tokens: int = 1024) -> str:
     """
-    Generate text using the Gemini 1.5 Flash model via Google's Generative AI SDK.
-    Note: Remove this function in secure environments.
+    Generate text using the Gemini 1.5 Flash model via the UnifiedModelAPI.
 
     Args:
-        prompt: The input prompt for the model
-        max_tokens: Maximum number of tokens in the output
+        prompt: The input prompt for the model.
+        max_tokens: Maximum number of tokens in the output.
 
     Returns:
-        Generated response from Gemini Flash or error message
+        Generated response from Gemini Flash or error message string.
     """
     try:
-        # Load API key from environment
-        api_key = os.getenv("GOOGLE_API_KEY")
-        if not api_key:
-            raise EnvironmentError("GOOGLE_API_KEY is not set")
+        api = get_unified_api()
+        
+        model_config = {
+            "provider": "google",
+            # Use "gemini-1.5-flash-latest" as model_id, GoogleProvider handles "models/" prefix if needed.
+            "model_id": "gemini-1.5-flash-latest", 
+            "max_tokens": max_tokens,
+            "temperature": 0.2, # As per original function's settings
+            # "top_p": 0.95, # These can be added if GoogleProvider supports them via provider_options or ModelRequest.kwargs
+            # "top_k": 40
+        }
+        
+        # The GOOGLE_API_KEY is handled by GoogleProvider via ConfigManager
+        # No need for os.getenv("GOOGLE_API_KEY") here.
 
-        # Dynamically import genai only when needed
-        import google.generativeai as genai
+        api_response = api.generate(prompt=prompt, config=model_config)
 
-        # Configure Gemini SDK
-        genai.configure(api_key=api_key)
-
-        # Initialize Gemini 1.5 Flash
-        model = genai.GenerativeModel(model_name="models/gemini-1.5-flash-latest")
-
-        # Generate text with optimized parameters for JSON generation
-        response = model.generate_content(
-            prompt,
-            generation_config={
-                "max_output_tokens": max_tokens,
-                "temperature": 0.2,  # Lower temperature for more deterministic output
-                "top_p": 0.95,
-                "top_k": 40,
-            }
-        )
-
-        return response.text.strip()
+        if api_response.error:
+            logger.error(f"UnifiedAPI (Google Gemini) Error: {api_response.error}")
+            return f"UnifiedAPI (Google Gemini) Error: {api_response.error}"
+        
+        return api_response.content.strip() if api_response.content else ""
 
     except Exception as e:
-        logger.error(f"Gemini Flash Error: {e}")
+        logger.error(f"Error querying Gemini Flash via UnifiedAPI: {e}")
         logger.error(traceback.format_exc())
-        return f"Gemini Flash Error: {str(e)}"
+        return f"Error querying Gemini Flash via UnifiedAPI: {str(e)}"

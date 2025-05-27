@@ -1,7 +1,8 @@
 # framework/rag_backend/utils/rag_registry.py
 from typing import Dict, Type, Any
 import logging
-from .base_rag_model import BaseRAGModel  # Changed import path to point to local file
+from .base_rag_model import BaseRAGModel
+from framework.rag_backend.models.unified_rag import UnifiedRAG # New import
 
 logger = logging.getLogger(__name__)
 
@@ -56,3 +57,7 @@ class RAGModelRegistry:
             List of model names
         """
         return list(cls._models.keys())
+
+# Explicitly register UnifiedRAG when this module is imported
+RAGModelRegistry.register(UnifiedRAG)
+logger.info(f"UnifiedRAG model registered automatically with RAGModelRegistry.")
