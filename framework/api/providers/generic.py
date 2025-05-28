@@ -2,6 +2,7 @@ import os
 import time
 import json
 import logging
+import asyncio
 from typing import Dict, Any, Generator, AsyncGenerator, Optional, List
 
 import requests # GenericRestProvider will use requests directly
@@ -178,9 +179,17 @@ class GenericRestProvider(BaseModelProvider):
         )
 
     async def agenerate(self, request: ModelRequest) -> ModelResponse:
-        logger.warning("GenericRestProvider.agenerate is not implemented. Falling back to synchronous generate.")
-        # For a true async version, an async HTTP client (like httpx) would be needed here.
-        return self.generate(request) # Basic fallback
+        logger.info("GenericRestProvider.agenerate is using asyncio.to_thread to run synchronous generate.")
+        try:
+            return await asyncio.to_thread(self.generate, request)
+        except Exception as e:
+            logger.error(f"GenericRestProvider.agenerate error: {e}", exc_info=True)
+            return ModelResponse(
+                content="",
+                model_id=self.config.model_id,
+                provider=self.get_provider_name(),
+                error=f"Async execution error: {str(e)}"
+            )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         logger.warning("GenericRestProvider.stream is not implemented.")

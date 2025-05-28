@@ -121,17 +121,18 @@ class Registry:
             # Improved error message with the original exception chained
             raise RuntimeError(f"Failed to instantiate evaluator '{name}'") from e
     @classmethod
-    def get_llm(cls, name: str) -> BaseLLMInterface:
+    def get_llm(cls, name: str, **kwargs) -> BaseLLMInterface: # Add **kwargs
         """Get an instance of a registered LLM interface"""
         if name not in cls._llm_interfaces:
             available_interfaces = ", ".join(cls._llm_interfaces.keys()) or "none"
             raise ValueError(f"Unknown LLM interface: '{name}'. Available interfaces: {available_interfaces}")
 
         try:
-            return cls._llm_interfaces[name]()
+            # Pass kwargs to the constructor
+            return cls._llm_interfaces[name](**kwargs) 
         except Exception as e:
             # Improved error message with the original exception chained
-            raise RuntimeError(f"Failed to instantiate LLM interface '{name}'") from e
+            raise RuntimeError(f"Failed to instantiate LLM interface '{name}' with provided arguments") from e
 
     @classmethod
     def list_evaluators(cls) -> list[str]:

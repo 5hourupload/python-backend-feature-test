@@ -200,15 +200,39 @@ class UnifiedModelAPI:
 
     def _infer_provider(self, model_id: str) -> str:
         """Infer provider from model ID. This is a basic heuristic."""
-        # This should ideally be more robust or rely on explicit provider specification.
-        # For now, using the user's provided heuristics.
-        if "gpt" in model_id.lower(): return "openai"
-        if "claude" in model_id.lower(): return "anthropic"
-        if "/" in model_id: return "huggingface" # Typical HuggingFace format like 'user/model-name'
-        if "gemini" in model_id.lower(): return "google"
-        # Add more heuristics or make this configurable
-        logger.warning(f"Could not infer provider for model_id: {model_id}. Defaulting to 'local'.")
-        return "local" # Default or raise error
+        lower_model_id = model_id.lower() # Calculate once
+
+        # Specific keywords first
+        if "claude" in lower_model_id:
+            return "anthropic"
+        if "gemini" in lower_model_id:
+            return "google"
+        
+        # OpenAI rule: Commented out as no OpenAIProvider is currently implemented.
+        # Re-evaluate if/when an OpenAIProvider is added.
+        # if "gpt" in lower_model_id: # or model_id.startswith("gpt-")
+        #     # This assumes an "openai" provider is registered.
+        #     return "openai"
+
+        # Check for URL structure, potentially for GenericRestProvider
+        # This should come after specific keywords like claude/gemini but before general "/"
+        if model_id.startswith("http://") or model_id.startswith("https://"):
+            # If model_id is a URL, it's likely for the GenericRestProvider,
+            # assuming no other more specific keyword matched.
+            return "generic_rest"
+
+        # HuggingFace format (often user/model or just model if it's well-known)
+        # This comes after checking for full URLs to avoid misclassifying a generic endpoint.
+        if "/" in model_id: 
+            return "huggingface"
+
+        # Fallback
+        # Ensure logger is accessible (e.g., defined at class or module level: logger = logging.getLogger(__name__))
+        logger.warning(
+            f"Could not robustly infer provider for model_id: '{model_id}'. "
+            f"Defaulting to 'local'. Explicitly specify the 'provider' for clarity."
+        )
+        return "local"
 
     def create_test_subject(self, model_id_or_provider: str, **config_kwargs) -> 'TestSubjectWrapper':
         """Create a test subject model wrapper."""
