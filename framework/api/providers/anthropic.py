@@ -2,6 +2,7 @@ import os
 import time
 import json
 import logging
+import asyncio
 from typing import Dict, Any, Generator, AsyncGenerator, List, Optional
 
 # Assuming base classes are in ..base relative to this provider file
@@ -229,37 +230,21 @@ class AnthropicProvider(BaseModelProvider):
         )
 
     async def agenerate(self, request: ModelRequest) -> ModelResponse:
-        """Asynchronous generation using httpx (placeholder)."""
-        if not httpx:
-            logger.error("The 'httpx' library is required for AnthropicProvider.agenerate but is not installed.")
-            return ModelResponse(content="", model_id=request.kwargs.get("model_id", self.config.model_id), provider=self.get_provider_name(), error="httpx library not available")
-
-        logger.warning("AnthropicProvider.agenerate is a placeholder and not fully implemented.")
-        # Basic structure:
-        # self._apply_rate_limit() # Consider if async rate limiting needs different handling
-        # start_time = time.time()
-        # payload = self._prepare_payload(request)
-        # try:
-        #     if not self.async_client:
-        #          self.async_client = httpx.AsyncClient(headers={...}, timeout=self.config.timeout)
-        #     api_response = await self.async_client.post(self.api_url, json=payload)
-        #     api_response.raise_for_status()
-        #     data = api_response.json()
-        #     # ... process data similar to generate ...
-        #     return ModelResponse(...)
-        # except httpx.TimeoutException:
-        #     raise ModelAPIConnectionError(...)
-        # except httpx.RequestError as e:
-        #     raise ModelAPIConnectionError(...)
-        # except Exception as e:
-        #     # ...
-        #     return ModelResponse(..., error=str(e))
-        return ModelResponse(
-            content="Async generation not implemented.",
-            model_id=self.config.model_id,
-            provider=self.get_provider_name(),
-            error="NotImplemented"
-        )
+        logger.info("AnthropicProvider.agenerate is using asyncio.to_thread to run synchronous generate.")
+        # Remove the httpx check and "NotImplemented" error for now.
+        # If self.generate itself can raise exceptions, they will propagate.
+        try:
+            return await asyncio.to_thread(self.generate, request)
+        except Exception as e:
+            # Catch potential exceptions from self.generate or asyncio.to_thread
+            logger.error(f"AnthropicProvider.agenerate error: {e}", exc_info=True)
+            # Return a ModelResponse indicating error, consistent with how self.generate handles errors
+            return ModelResponse(
+                content="",
+                model_id=self.config.model_id, # or request.model_id if available and preferred
+                provider=self.get_provider_name(),
+                error=f"Async execution error: {str(e)}" 
+            )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         """Synchronous streaming generation (placeholder)."""

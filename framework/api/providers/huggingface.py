@@ -1,6 +1,7 @@
 import os
 import logging
 import time
+import asyncio
 from typing import Dict, Any, Generator, AsyncGenerator, Optional
 
 # Attempt to import transformers and torch, critical for this provider
@@ -269,8 +270,17 @@ class HuggingFaceProvider(BaseModelProvider):
 
     # Basic fallbacks for async/streaming, true implementation requires more
     async def agenerate(self, request: ModelRequest) -> ModelResponse:
-        logger.warning("HuggingFaceProvider.agenerate is using synchronous generate. For true async, implement with async-compatible Hugging Face methods or offload to thread.")
-        return self.generate(request)
+        logger.info("HuggingFaceProvider.agenerate is using asyncio.to_thread to run synchronous generate.")
+        try:
+            return await asyncio.to_thread(self.generate, request)
+        except Exception as e:
+            logger.error(f"HuggingFaceProvider.agenerate error: {e}", exc_info=True)
+            return ModelResponse(
+                content="",
+                model_id=self.config.model_id,
+                provider=self.get_provider_name(),
+                error=f"Async execution error: {str(e)}"
+            )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         # Streaming with pipeline is possible for some models/tasks (e.g. text-generation with TextIteratorStreamer)
