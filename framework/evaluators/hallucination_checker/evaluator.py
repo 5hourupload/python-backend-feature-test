@@ -121,15 +121,15 @@ class ClaimExtractor:
 
         if SPACY_AVAILABLE:
             try:
-                # Try to load the English model - start with smaller model if available
                 if spacy.util.is_package("en_core_web_sm"):
                     self.nlp = spacy.load("en_core_web_sm")
-                elif spacy.util.is_package("en_core_web_md"):
+                elif spacy.util.is_package("en_core_web_md"): # Keep md as an option if available
                     self.nlp = spacy.load("en_core_web_md")
                 else:
-                    # If model isn't installed, download a small model
-                    self.nlp = spacy.load("en")
-
+                    # Attempt to load en_core_web_sm, which might trigger an error if not installed
+                    # This error will be caught by the outer try-except block.
+                    self.nlp = spacy.load("en_core_web_sm")
+            
                 # Set up dependency patterns for factual statements
                 self.matcher = DependencyMatcher(self.nlp.vocab)
 
@@ -148,7 +148,8 @@ class ClaimExtractor:
 
                 self.initialized = True
             except Exception as e:
-                logger.error(f"Failed to initialize spaCy model: {e}")
+                logger.error(f"Failed to initialize spaCy model (en_core_web_sm or en_core_web_md): {e}. Please ensure 'en_core_web_sm' is downloaded (python -m spacy download en_core_web_sm).")
+                # self.nlp remains None or handle as per existing error strategy
 
         # Set up sentiment analyzer if available
         if NLTK_AVAILABLE:
