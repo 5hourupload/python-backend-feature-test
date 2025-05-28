@@ -44,6 +44,9 @@ pyarrow>=14.0.0
 PyMuPDF>=1.23.0
 beautifulsoup4>=4.12.0
 lxml>=4.9.0
+# For web content extraction (optional in Hallucination Checker)
+trafilatura>=1.0.0
+readability-lxml>=0.8.0
 
 # API Integration Libraries
 anthropic>=0.20.0
@@ -67,5 +70,5 @@ psutil>=5.9.0  # For memory detection
 # Conditional dependencies
 pywin32>=300; platform_system == "Windows"
 
-
-spacy>=3.5.0
+# For spaCy English model, download separately: python -m spacy download en_core_web_sm
+spacy[en_core_web_sm]>=3.5.0
