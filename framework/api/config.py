@@ -51,7 +51,7 @@ class ConfigManager:
             api_key = os.environ.get(config["env_key"])
             if not api_key:
                 logger.warning(
-                    f"API key environment variable {config['env_key']} for provider '{provider_name}' not set."
+                    f"API key environment variable {config['env_key']} for provider '{provider_name}' not set or not found in the current environment."
                 )
             return api_key
         elif config: # Provider exists but no env_key specified
