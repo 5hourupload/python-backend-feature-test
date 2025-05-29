@@ -992,19 +992,26 @@ async def run_test(request: TestRequest):
 
                 # Initialize the evaluator with appropriate parameters
                 if supports_rag and request.rag_configuration:
-                    # Only pass RAG configuration to evaluators that support it
-                    rag_config = request.rag_configuration
-                    # Log the RAG model configuration for the evaluator
-                    rag_configuration_for_evaluator = rag_config.get("configuration", {})
-                    config_to_log = rag_configuration_for_evaluator.copy()
+                    rag_config_from_request = request.rag_configuration # This is the whole rag_configuration object
+
+                    # Start with the nested 'configuration' dictionary if it exists, otherwise empty dict
+                    current_model_config = rag_config_from_request.get("configuration", {}).copy()
+
+                    # If 'api_key' is a direct attribute of rag_config_from_request, 
+                    # ensure it's in current_model_config, potentially overwriting if already present in nested.
+                    if "api_key" in rag_config_from_request:
+                        current_model_config["api_key"] = rag_config_from_request["api_key"]
+                    
+                    # The logging for config_to_log (already added in a previous step) should reflect this 'current_model_config'
+                    config_to_log = current_model_config.copy()
                     if "api_key" in config_to_log:
                         config_to_log["api_key"] = "***REDACTED***"
                     logger.info(f"Evaluator '{test_name}' (RAG): Initializing RAG model with config: {config_to_log}")
 
                     evaluator = Registry.get_evaluator(
                         test_name,
-                        model_type=rag_config.get("model_type"),
-                        model_config=rag_configuration_for_evaluator
+                        model_type=rag_config_from_request.get("model_type"),
+                        model_config=current_model_config # Pass the correctly merged config
                     )
                 else:
                     # Standard initialization without RAG parameters
