@@ -9,7 +9,9 @@ from .base import (
     ModelRequest,
     ModelResponse,
     ModelType,
-    ModelAPIError
+    ModelAPIError,
+    ModelAPIConnectionError,
+    ModelAPIRateLimitError
 )
 from .registry import ProviderRegistry
 from .config import ConfigManager
@@ -20,10 +22,10 @@ from .config import ConfigManager
 # This is a common issue when developing parts of a larger system.
 
 try:
-    from framework.interfaces.llm.base import BaseLLMInterface # Attempt to import
+    from framework.core.base import BaseLLMInterface # Attempt to import
 except ImportError:
     logger = logging.getLogger(__name__)
-    logger.warning("BaseLLMInterface not found at framework.interfaces.llm.base. Using a placeholder.")
+    logger.warning("BaseLLMInterface not found at framework.core.base. Using a placeholder.")
     class BaseLLMInterface: # Placeholder
         def generate_response(self, prompt: str, **kwargs) -> str:
             raise NotImplementedError
