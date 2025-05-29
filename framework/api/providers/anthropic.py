@@ -62,7 +62,7 @@ class AnthropicProvider(BaseModelProvider):
         
         self.api_key = self.config.api_key # Should have been populated by UnifiedModelAPI
         if not self.api_key:
-            raise ModelAPIError("Anthropic API key not provided or found in environment (ANTHROPIC_API_KEY).")
+            raise ModelAPIError("Anthropic API key not found in ModelConfig. Ensure the API key is correctly passed in the request's configuration from the calling application (e.g., frontend). If direct request configuration is not the source, verify that the ANTHROPIC_API_KEY environment variable is set and accessible by the backend.")
 
         self.api_url = self.config.api_url or self.DEFAULT_API_URL
 

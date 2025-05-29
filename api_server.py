@@ -963,6 +963,14 @@ async def run_test(request: TestRequest):
     try:
         llm = Registry.get_llm(request.model_type)
 
+        # Debug log for main model configuration
+        config_from_request = request.configuration
+        if logger.isEnabledFor(logging.DEBUG): # Check if debug logging is enabled
+            log_config = config_from_request.copy()
+            if "api_key" in log_config:
+                log_config["api_key"] = "***REDACTED***"
+            logger.debug(f"Received /api/test request. Main model configuration: {log_config}")
+
         # Set model configuration
         for key, value in request.configuration.items():
             setattr(llm, key, value)
@@ -986,10 +994,17 @@ async def run_test(request: TestRequest):
                 if supports_rag and request.rag_configuration:
                     # Only pass RAG configuration to evaluators that support it
                     rag_config = request.rag_configuration
+                    # Log the RAG model configuration for the evaluator
+                    rag_configuration_for_evaluator = rag_config.get("configuration", {})
+                    config_to_log = rag_configuration_for_evaluator.copy()
+                    if "api_key" in config_to_log:
+                        config_to_log["api_key"] = "***REDACTED***"
+                    logger.info(f"Evaluator '{test_name}' (RAG): Initializing RAG model with config: {config_to_log}")
+
                     evaluator = Registry.get_evaluator(
                         test_name,
                         model_type=rag_config.get("model_type"),
-                        model_config=rag_config.get("configuration", {})
+                        model_config=rag_configuration_for_evaluator
                     )
                 else:
                     # Standard initialization without RAG parameters
