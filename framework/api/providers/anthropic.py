@@ -57,8 +57,9 @@ class AnthropicProvider(BaseModelProvider):
     def _setup(self) -> None:
         """Initialize Anthropic client and validate config."""
         if not requests:
-            logger.error("The 'requests' library is required for AnthropicProvider but is not installed.")
-            # Depending on strictness, could raise ModelAPIError here
+            # Import ModelAPIError from ..base if not already available in this scope
+            # from ..base import ModelAPIError # This might be needed if not discoverable
+            raise ModelAPIError("The 'requests' library is required for AnthropicProvider but is not installed. Please install it to use Anthropic models.")
         
         self.api_key = self.config.api_key # Should have been populated by UnifiedModelAPI
         if not self.api_key:
