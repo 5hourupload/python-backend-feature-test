@@ -306,7 +306,16 @@ class HuggingFaceProvider(BaseModelProvider):
 
 
     async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
-        logger.warning("HuggingFaceProvider.astream is using synchronous stream. For true async, implement accordingly.")
-        for chunk in self.stream(request): # Basic fallback
-            yield chunk
+        logger.warning("HuggingFaceProvider.astream is using asyncio.to_thread with self.stream, as self.stream is synchronous.")
+        # self.stream() calls self.generate() which is synchronous and then simulates streaming.
+        # We run the synchronous generator in a thread and collect its output.
+        try:
+            # The list() call will exhaust the generator returned by self.stream(request)
+            stream_items = await asyncio.to_thread(list, self.stream(request))
+            for item in stream_items:
+                yield item
+                await asyncio.sleep(0) # Yield control to the event loop between chunks
+        except Exception as e:
+            logger.error(f"HuggingFaceProvider.astream error during threaded execution: {e}", exc_info=True)
+            yield f"ERROR: Async streaming error: {str(e)}"
 ```
