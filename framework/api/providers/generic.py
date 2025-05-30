@@ -204,7 +204,15 @@ class GenericRestProvider(BaseModelProvider):
             yield ""
 
     async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
-        logger.warning("GenericRestProvider.astream is not implemented.")
-        async for chunk in self.stream(request): # Basic fallback
-             yield chunk
+        logger.warning("GenericRestProvider.astream is using asyncio.to_thread with self.stream, as self.stream is synchronous.")
+        # self.stream() calls self.generate() which is synchronous.
+        # We run the synchronous generator in a thread and collect its output.
+        try:
+            # The list() call will exhaust the generator returned by self.stream(request)
+            stream_items = await asyncio.to_thread(list, self.stream(request))
+            for item in stream_items:
+                yield item
+        except Exception as e:
+            logger.error(f"GenericRestProvider.astream error during threaded execution: {e}", exc_info=True)
+            yield f"ERROR: Async streaming error: {str(e)}"
 ```

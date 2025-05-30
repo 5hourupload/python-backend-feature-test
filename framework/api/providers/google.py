@@ -335,7 +335,7 @@ class GoogleProvider(BaseModelProvider):
             async_stream_response = await self.model_client.generate_content_async(
                 contents=contents_to_send,
                 generation_config=gen_config,
-                stream=True # This should make it an AsyncIterable[glm.GenerateContentResponse]
+                stream=True
             )
             async for chunk in async_stream_response:
                 yield self._parse_gemini_response(chunk)
