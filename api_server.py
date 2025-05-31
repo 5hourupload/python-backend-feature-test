@@ -229,7 +229,7 @@ def init_milvus_collection():
             return MilvusVectorStore(
                 embedding_function=embeddings,
                 collection_name=COLLECTION_NAME,
-                connection_args={"host": milvus_host_lc, "port": milvus_port_lc"},
+                connection_args={"host": milvus_host_lc, "port": milvus_port_lc},
                 text_field="page_content"
             )
 
@@ -239,7 +239,7 @@ def init_milvus_collection():
             texts=["initialization document"],
             embedding=embeddings,
             collection_name=COLLECTION_NAME,
-            connection_args={"host": milvus_host_lc, "port": milvus_port_lc"},
+            connection_args={"host": milvus_host_lc, "port": milvus_port_lc},
             text_field="page_content"
         )
     except Exception as e:
