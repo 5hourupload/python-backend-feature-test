@@ -30,6 +30,8 @@ class HuggingFaceRAG(BaseRAGModel):
             use_quantization: bool = True, # Affects provider_options
             force_cpu: bool = False,       # Affects provider_options
             memory_fraction: float = 0.9,  # This is harder to map directly, HuggingFaceProvider doesn't use it. Log a warning.
+            model_task: Optional[str] = None, # New parameter
+            additional_provider_options: Optional[Dict[str, Any]] = None, # New parameter
             **kwargs # Other kwargs for provider_options or generate
     ):
         """
@@ -46,16 +48,23 @@ class HuggingFaceRAG(BaseRAGModel):
         if memory_fraction != 0.9: # Default value
             logger.warning(f"HuggingFaceRAG: 'memory_fraction' ({memory_fraction}) is not directly supported by the new HuggingFaceProvider via UnifiedRAG. Device memory management is handled by the provider.")
 
-        provider_options = {
-            "task": "text-generation", # Original class used text-generation pipeline
+        # Start with base provider options
+        provider_options: Dict[str, Any] = { # Explicitly type for clarity
             "device": "cpu" if force_cpu else "auto",
         }
 
         if use_quantization:
-            # Example: use 8-bit, HuggingFaceProvider expects this under 'quantization_config'
-            # This can be made more flexible if HuggingFaceProvider supports more quantization types
-            provider_options["quantization_config"] = {"load_in_8bit": True} 
+            provider_options["quantization_config"] = {"load_in_8bit": True}
             logger.info("HuggingFaceRAG: Quantization enabled (load_in_8bit: True).")
+
+        # Apply model_task if provided
+        if model_task:
+            provider_options["task"] = model_task
+
+        # Merge additional_provider_options, allowing override
+        if additional_provider_options:
+            provider_options.update(additional_provider_options)
+            logger.info(f"HuggingFaceRAG: Merged additional_provider_options: {additional_provider_options}")
 
         # Store other generation params to pass them into generate call's kwargs
         self.generation_params_for_provider = {}
@@ -261,9 +270,23 @@ IMPORTANT: Return ONLY valid JSON. No other text.
             "memory_fraction": {
                 "type": "number",
                 "description": "Fraction of GPU memory to use (0.1-0.95)",
-                "default": 0.8,
+                "default": 0.9, # Aligned to __init__ signature's default.
                 "min": 0.1,
                 "max": 0.95,
                 "required": False
+            },
+            "model_task": {
+                "type": "string",
+                "description": "Optional task for the HuggingFace pipeline (e.g., 'text-generation', 'text2text-generation'). Overrides default task inference.",
+                "default": None,
+                "required": False,
+                "examples": ["text-generation", "text2text-generation", "summarization"]
+            },
+            "additional_provider_options": {
+                "type": "object",
+                "description": "Additional options to pass to the HuggingFace provider (e.g., trust_remote_code, specific model_kwargs). Can override other settings like 'task'.",
+                "default": None,
+                "required": False,
+                "examples": [{"trust_remote_code": True}, {"model_kwargs": {"use_flash_attention_2": True}}]
             }
         }
