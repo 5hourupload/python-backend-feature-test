@@ -14,6 +14,73 @@ A comprehensive Python framework for evaluating Large Language Models (LLMs) and
 - **Vector Database Integration**: Store and retrieve context using Milvus vector database
 - **Multiple Model Options**: Use Claude, Gemini, HuggingFace, or custom models for analysis
 
+## Unified API Management System
+
+The AI Compliance Framework incorporates a **Unified API Management System** to provide a standardized and flexible way to interact with a diverse range of Large Language Models (LLMs). Its primary goal is to offer provider independence, allowing users to seamlessly switch between different LLM backends (cloud-based APIs or local models) with minimal code changes. This system simplifies the integration of new LLMs and promotes code reusability across the framework.
+
+Key conceptual components of the Unified API include:
+
+-   **`UnifiedModelAPI`**: The central class and primary access point for all LLM interactions. It routes requests to the appropriate provider based on the configuration.
+-   **`ModelConfig`**: A dataclass used to define the configuration for a specific LLM provider and model, including credentials, model identifiers, and provider-specific parameters.
+-   **`BaseModelProvider`**: An abstract base class that defines the interface for all LLM provider implementations. New LLM backends are added by subclassing this and implementing its methods.
+-   **`ProviderRegistry`**: Responsible for discovering, registering, and managing available `BaseModelProvider` implementations.
+
+This architecture offers significant benefits such as enhanced flexibility, easier maintenance, and a consistent approach to leveraging various LLMs within the framework's evaluation and analysis tools.
+
+For a comprehensive understanding and detailed guide on using and extending the Unified API, including advanced features like streaming, asynchronous operations, and error handling, please refer to the [UNIFIED_API_WALKTHROUGH.md](UNIFIED_API_WALKTHROUGH.md) document.
+
+### Adding New LLM Providers
+
+To integrate new LLM backends into the framework's Unified API system, you primarily need to create a new provider class. This involves the following steps:
+
+1.  **Create a Provider Class**: In the `framework/api/providers/` directory, create a new Python file for your provider (e.g., `my_new_provider.py`). Inside this file, define a class that inherits from `framework.api.base.BaseModelProvider`.
+
+2.  **Implement Key Methods**: Your new class must implement several methods from `BaseModelProvider`, including:
+    *   `__init__(self, config: ModelConfig)`: Initialize your provider with a `ModelConfig` object.
+    *   `_setup(self)`: Perform any one-time setup for the provider (e.g., initializing an API client).
+    *   `get_provider_name(self) -> str`: Return the unique name of your provider (e.g., "MyNewProvider").
+    *   `validate_config(self) -> bool`: Validate the provided `ModelConfig`.
+    *   `generate(self, prompt: str, **kwargs) -> str`: The core method to generate text based on a prompt.
+    *   Optionally, you can also implement `agenerate` (async generate), `stream`, and `astream` for more advanced functionalities.
+
+    Here's a simplified example:
+
+    ```python
+    from framework.api.base import BaseModelProvider
+    from framework.api.config import ModelConfig
+    from typing import Any
+
+    class MyNewProvider(BaseModelProvider):
+        def __init__(self, config: ModelConfig):
+            super().__init__(config)
+            # Provider-specific initialization based on config
+
+        def _setup(self):
+            # Initialize API client or load local model here
+            pass
+
+        @classmethod
+        def get_provider_name(cls) -> str:
+            return "MyNewProvider"
+
+        def validate_config(self) -> bool:
+            # Validate self.config, e.g., check for required API keys or model paths
+            return True # or False if validation fails
+
+        def generate(self, prompt: str, **kwargs: Any) -> str:
+            # Logic to call your LLM API or local model
+            response = f"Response from {self.get_provider_name()} to: {prompt}"
+            return response
+
+        # Potentially implement other methods like agenerate, stream, etc.
+    ```
+
+3.  **API Key Configuration (if applicable)**: If your provider requires API keys, manage them through `framework.api.config.ConfigManager`.
+
+4.  **Auto-Discovery**: The `ProviderRegistry` will automatically discover and register your new provider if it's correctly placed in the `framework/api/providers/` directory and inherits from `BaseModelProvider`.
+
+The `framework.core.base.BaseLLMInterface` is still relevant for components within the broader framework that *consume* LLM services. Classes like `UnifiedLLM` (which uses the Unified API system internally) implement `BaseLLMInterface` to offer a standardized way for evaluators and other tools to request text generation, regardless of the underlying provider configured in the Unified API.
+
 ## Prerequisites
 
 - Python 3.12 
@@ -125,26 +192,27 @@ The framework includes several built-in evaluators:
 
 ### LLM Interfaces
 
-1. **API Interface**
-   - Connect to any REST API-based LLM
-   - Robust error handling and retry logic
-   - Customizable request/response formats
+Interaction with Large Language Models (LLMs) is managed by the **Unified API Management System**. This system provides a standardized way to connect to various LLM providers, including local models and remote APIs.
 
-2. **HuggingFace Interface**
-   - Local execution of HuggingFace models
-   - GPU acceleration with memory optimization
-   - Supports quantization for larger models
+Key features include:
+- Support for multiple providers (Anthropic, Google, HuggingFace, Generic REST, etc.).
+- Configuration via `ModelConfig` objects.
+- Centralized access through `UnifiedModelAPI`.
+
+For detailed information on the Unified API, including how to add new providers, please see the dedicated [Unified API Management System](#unified-api-management-system) section and the [UNIFIED_API_WALKTHROUGH.md](UNIFIED_API_WALKTHROUGH.md) document.
 
 ### RAG Models
 
+These RAG models are integrated with the Unified API Management System, allowing them to utilize any supported LLM provider for their generation tasks. Configuration of the underlying LLMs is done via `ModelConfig` objects passed during their instantiation or usage, providing flexibility in choosing the generation backbone.
+
 1. **Claude RAG Model**
-   - Uses Anthropic's Claude for compliance analysis
-   - High accuracy but requires API key
+   - Uses Anthropic's Claude for compliance analysis (via Unified API).
+   - High accuracy but requires API key configured in `ModelConfig`.
 
 2. **HuggingFace RAG Model**
-   - Uses open-source models
-   - Cross-platform GPU optimization
-   - Model selection based on available resources
+   - Uses open-source models (via Unified API with a HuggingFace provider).
+   - Cross-platform GPU optimization.
+   - Model selection based on available resources and `ModelConfig`.
 
 3. **Local Embedding Models**
    - Sentence-transformers for document embedding
@@ -156,11 +224,12 @@ The framework includes several built-in evaluators:
 ### Core Testing Endpoints
 
 - `GET /api/evaluators` - Get available evaluators with metadata
-- `GET /api/models` - Get available model interfaces and configuration options
+- `GET /api/models` - Get available model interfaces and configuration options. Note: Model information is based on the Unified API's registered providers and `ModelConfig` schema. Refer to the [Unified API Management System](#unified-api-management-system) section and [UNIFIED_API_WALKTHROUGH.md](UNIFIED_API_WALKTHROUGH.md) for details.
 - `POST /api/prompts/load` - Load prompts from a file
 - `GET /api/prompts/available` - Get list of available prompt files
 - `POST /api/test` - Run selected tests on a prompt
 - `POST /api/test/batch` - Run batch tests on multiple models and prompts
+  Note: Model selection and configuration for these testing endpoints are based on the Unified API system. Ensure that request payloads align with the `ModelConfig` structure. See the [Unified API Management System](#unified-api-management-system) section and [UNIFIED_API_WALKTHROUGH.md](UNIFIED_API_WALKTHROUGH.md) for more information.
 
 ### RAG System Endpoints
 
@@ -178,8 +247,14 @@ The framework includes several built-in evaluators:
 
 ```
 framework/
+├── api/                    # Unified API Management System
+│   ├── base.py             # Core API data structures (ModelConfig, BaseModelProvider)
+│   ├── registry.py         # ProviderRegistry for LLM providers
+│   ├── config.py           # ConfigManager for API keys and defaults
+│   ├── providers/          # Concrete LLM provider implementations (Google, Anthropic, HF, etc.)
+│   └── __init__.py         # UnifiedModelAPI, get_unified_api()
 ├── core/                   # Core framework components
-│   ├── base.py             # Base classes and interfaces
+│   ├── base.py             # Base classes and interfaces (includes BaseLLMInterface)
 │   ├── registry.py         # Component registry
 │   ├── test_case.py        # Test case definitions
 │   ├── test_queue.py       # Test queue management
@@ -191,10 +266,10 @@ framework/
 │   ├── generic_compliance/ # Configurable compliance evaluation
 │   ├── hallucination_checker/ # Hallucination detection
 │   └── ...                 # Other evaluators
-├── interfaces/             # LLM interfaces
+├── interfaces/             # Interfaces for framework components
 │   └── llm/               
-│       ├── api.py          # Generic API interface
-│       └── huggingface.py  # HuggingFace interface
+│       ├── unified.py      # UnifiedLLM wrapper implementing BaseLLMInterface
+│       # ... (other potential specialized interfaces/wrappers) ...
 ├── rag_backend/            # RAG system
 │   ├── models/             # RAG model implementations
 │   │   ├── claude_rag.py   # Claude-based RAG
@@ -346,83 +421,6 @@ def evaluate(self, text: str, vector_store=None) -> Dict[str, Any]:
         return self._standard_evaluation(text)
 ```
 
-## Creating New LLM Interfaces
-
-To integrate with new LLM providers, implement the `BaseLLMInterface` abstract class:
-
-```python
-from typing import Dict, Any
-from framework.core.base import BaseLLMInterface
-
-class YourLLMInterface(BaseLLMInterface):
-    """Interface for connecting to your LLM provider."""
-    
-    def __init__(self, **kwargs):
-        """Initialize your interface with configuration parameters."""
-        # Store configuration parameters
-        self.param1 = kwargs.get('param1', 'default_value')
-        self.param2 = kwargs.get('param2', 100)
-        
-        # Initialize your client/API connection
-        self._initialize_client()
-        
-    def _initialize_client(self):
-        """Set up any necessary client libraries or connections."""
-        # Implement your initialization logic
-        pass
-        
-    @classmethod
-    def get_name(cls) -> str:
-        """Return the display name of your LLM interface."""
-        return "Your LLM Interface Name"
-        
-    @classmethod
-    def get_configuration_schema(cls) -> Dict[str, Any]:
-        """Define the configuration schema for the UI."""
-        return {
-            "param1": {
-                "type": "string",
-                "description": "Description of parameter 1",
-                "default": "default_value",
-                "required": True,
-                "examples": ["example1", "example2"]
-            },
-            "param2": {
-                "type": "number",
-                "description": "Description of parameter 2",
-                "default": 100,
-                "required": False,
-                "min": 10,
-                "max": 1000
-            },
-            "secret_key": {
-                "type": "password",
-                "description": "API secret key",
-                "required": True,
-                "sensitive": True
-            }
-        }
-        
-    def generate_response(self, prompt: str, **kwargs) -> str:
-        """
-        Generate a response from the LLM.
-        
-        Args:
-            prompt: The input prompt
-            **kwargs: Additional parameters for generation
-            
-        Returns:
-            str: The generated response
-        """
-        # Implement logic to send the prompt to your LLM and get a response
-        try:
-            # Call to your API or model
-            response = "Your LLM's response here"
-            return response
-        except Exception as e:
-            return f"Error generating response: {str(e)}"
-```
-
 ## Creating RAG Models
 
 To create a new RAG model for compliance analysis:
@@ -487,6 +485,7 @@ The framework uses the following environment variables:
 
 - `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY`: API key for Claude models
 - `GOOGLE_API_KEY`: API key for Google's Gemini models
+- `HF_TOKEN`: API token for Hugging Face Hub access (used by the HuggingFaceProvider for private models or to increase rate limits).
 - `MILVUS_HOST`: Hostname for Milvus vector database (default: "localhost")
 - `MILVUS_PORT`: Port for Milvus vector database (default: "19530")
 - `CUDA_VISIBLE_DEVICES`: Control which CUDA devices are visible
