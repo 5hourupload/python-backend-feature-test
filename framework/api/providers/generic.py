@@ -16,7 +16,8 @@ from ..base import (
     ModelResponse,
     ModelAPIError,
     ModelAPIConnectionError,
-    ModelAPIRateLimitError
+    ModelAPIRateLimitError,
+    APIErrorDetail
 )
 
 logger = logging.getLogger(__name__)
@@ -108,7 +109,7 @@ class GenericRestProvider(BaseModelProvider):
         # Allow overriding payload with request.kwargs
         payload.update(request.kwargs)
 
-        error_content: Optional[str] = None
+        error_detail: Optional[APIErrorDetail] = None
         response_content: str = ""
         response_metadata: Dict[str, Any] = {"api_url": self.config.api_url}
         usage_data: Optional[Dict[str, int]] = {"input_tokens": 0, "output_tokens": 0}
@@ -130,8 +131,12 @@ class GenericRestProvider(BaseModelProvider):
             data = api_response.json()
 
             if self.output_key not in data:
-                error_content = f"Output key '{self.output_key}' not found in response from {self.config.api_url}. Response keys: {list(data.keys())}"
-                logger.error(error_content)
+                error_detail = APIErrorDetail(
+                    message=f"Output key '{self.output_key}' not found in response from {self.config.api_url}. Response keys: {list(data.keys())}",
+                    type="response_parsing_error",
+                    details={"response_keys": list(data.keys()), "expected_key": self.output_key}
+                )
+                logger.error(error_detail.message)
             else:
                 response_content = str(data[self.output_key])
                 # Try to estimate token usage (very rough)
@@ -139,22 +144,52 @@ class GenericRestProvider(BaseModelProvider):
                 usage_data["output_tokens"] = len(response_content.split())
 
         except requests.exceptions.Timeout:
-            error_content = f"Request to {self.config.api_url} timed out after {self.config.timeout}s"
-            raise ModelAPIConnectionError(error_content) from None
+            error_detail = APIErrorDetail(
+                message=f"Request to {self.config.api_url} timed out after {self.config.timeout}s",
+                type="timeout_error",
+                code="TIMEOUT",
+                details={"url": self.config.api_url, "timeout_seconds": self.config.timeout}
+            )
+            # Re-raise to be caught by UnifiedModelAPI or specific handling if preferred
+            raise ModelAPIConnectionError(error_detail.message) from None
         except requests.exceptions.ConnectionError as e:
-            error_content = f"Connection error to {self.config.api_url}: {str(e)}"
-            raise ModelAPIConnectionError(error_content) from e
+            error_detail = APIErrorDetail(
+                message=f"Connection error to {self.config.api_url}: {str(e)}",
+                type="connection_error",
+                details={"url": self.config.api_url}
+            )
+            raise ModelAPIConnectionError(error_detail.message) from e
         except requests.exceptions.HTTPError as e:
-            error_content = f"HTTP error {e.response.status_code} from {self.config.api_url}: {e.response.text[:200]}"
-            response_metadata["error_response_text"] = e.response.text
+            error_detail = APIErrorDetail(
+                message=e.response.text[:200], # Short message from response
+                code=str(e.response.status_code),
+                type="http_error",
+                details={"url": self.config.api_url, "full_response_text": e.response.text} # Storing more details
+            )
+            response_metadata["error_response_text"] = e.response.text # Keep for backward compatibility if needed
         except json.JSONDecodeError as e:
-            error_content = f"Invalid JSON response from {self.config.api_url}: {e.response.text[:200] if hasattr(e, 'response') else 'N/A'}. Error: {str(e)}"
-            if hasattr(e, 'response'):
-                response_metadata["error_response_text"] = e.response.text
-        except ModelAPIRateLimitError as e:
-            raise e
+            error_detail = APIErrorDetail(
+                message=f"Invalid JSON response from {self.config.api_url}. Error: {str(e)}",
+                type="json_decode_error",
+                details={
+                    "url": self.config.api_url,
+                    "response_text": e.doc[:200] if hasattr(e, 'doc') else (e.response.text[:200] if hasattr(e, 'response') else 'N/A')
+                }
+            )
+            if hasattr(e, 'response'): # Deprecated, use e.doc instead of e.response.text for JSONDecodeError
+                 response_metadata["error_response_text"] = e.response.text
+            elif hasattr(e, 'doc'):
+                 response_metadata["error_response_text"] = e.doc
+        except ModelAPIRateLimitError as e: # This will be caught by UnifiedModelAPI if it wraps it
+            error_detail = APIErrorDetail(message=str(e), type="rate_limit_error", code="429")
+            # Re-raise to allow UnifiedModelAPI to handle it or if this provider should return a ModelResponse directly:
+            # raise e
         except Exception as e:
-            error_content = f"Unexpected error interacting with {self.config.api_url}: {str(e)}"
+            error_detail = APIErrorDetail(
+                message=f"Unexpected error interacting with {self.config.api_url}: {str(e)}",
+                type="unexpected_error",
+                details={"url": self.config.api_url}
+            )
             logger.exception(f"GenericRestProvider error for {self.config.api_url}:")
 
         latency = time.time() - start_time
@@ -165,7 +200,7 @@ class GenericRestProvider(BaseModelProvider):
             provider=self.get_provider_name(),
             usage=usage_data,
             metadata=response_metadata,
-            error=error_content,
+            error=error_detail, # Use the APIErrorDetail instance
             latency=latency
         )
 
@@ -175,18 +210,26 @@ class GenericRestProvider(BaseModelProvider):
             return await asyncio.to_thread(self.generate, request)
         except Exception as e:
             logger.error(f"GenericRestProvider.agenerate error: {e}", exc_info=True)
+            # Attempt to create APIErrorDetail from the exception if it's a custom one,
+            # otherwise, a generic one.
+            err_detail = getattr(e, 'args_error_detail', None)
+            if not isinstance(err_detail, APIErrorDetail):
+                err_detail = APIErrorDetail(
+                    message=f"Async execution error: {str(e)}",
+                    type="async_error"
+                )
             return ModelResponse(
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error=f"Async execution error: {str(e)}"
+                error=err_detail
             )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         logger.warning("GenericRestProvider.stream is not implemented.")
         response = self.generate(request)
         if response.error:
-            yield f"ERROR: {response.error}"
+            yield f"ERROR: {response.error.message}" # Access .message
         elif response.content:
             yield response.content
         else:

@@ -21,7 +21,8 @@ from ..base import (
     ModelRequest,
     ModelResponse,
     ModelAPIError,
-    ModelAPIConnectionError
+    ModelAPIConnectionError,
+    APIErrorDetail
 )
 
 logger = logging.getLogger(__name__)
@@ -171,7 +172,7 @@ class HuggingFaceProvider(BaseModelProvider):
         logger.debug(
             f"HuggingFaceProvider: Calling pipeline for model {self.config.model_id} with args: {pipeline_args}")
 
-        error_content: Optional[str] = None
+        error_detail: Optional[APIErrorDetail] = None
         response_text: str = ""
 
         try:
@@ -198,15 +199,27 @@ class HuggingFaceProvider(BaseModelProvider):
                                 logger.warning(f"HuggingFaceProvider: Used generic key '{key}' for response text.")
                                 break
                         if not response_text:
-                            error_content = "HuggingFaceProvider: Could not determine output key in pipeline response."
+                            error_detail = APIErrorDetail(
+                                message="HuggingFaceProvider: Could not determine output key in pipeline response.",
+                                type="response_parsing_error",
+                                details={"pipeline_output": output}
+                            )
                 elif isinstance(first_result, str):
                     response_text = first_result
                 else:
-                    error_content = f"HuggingFaceProvider: Unexpected item type in pipeline output list: {type(first_result)}"
+                    error_detail = APIErrorDetail(
+                        message=f"HuggingFaceProvider: Unexpected item type in pipeline output list: {type(first_result)}",
+                        type="response_parsing_error",
+                        details={"pipeline_output": output}
+                    )
             elif isinstance(output, str):
                 response_text = output
             else:
-                error_content = f"HuggingFaceProvider: Unexpected output format from pipeline: {type(output)}"
+                error_detail = APIErrorDetail(
+                    message=f"HuggingFaceProvider: Unexpected output format from pipeline: {type(output)}",
+                    type="response_parsing_error",
+                    details={"pipeline_output": output}
+                )
 
             # Remove prompt from response if needed
             if (self.task == "text-generation" and
@@ -217,7 +230,11 @@ class HuggingFaceProvider(BaseModelProvider):
         except Exception as e:
             logger.error(f"HuggingFaceProvider: Error during pipeline execution for model {self.config.model_id}: {e}",
                          exc_info=True)
-            error_content = str(e)
+            error_detail = APIErrorDetail(
+                message=str(e),
+                type="pipeline_execution_error",
+                details={"model_id": self.config.model_id, "task": self.task}
+            )
 
         latency = time.time() - start_time
 
@@ -235,8 +252,8 @@ class HuggingFaceProvider(BaseModelProvider):
             model_id=self.config.model_id,
             provider=self.get_provider_name(),
             usage=usage_data if usage_data else None,
-            metadata={"task": self.task, "latency_seconds": latency},
-            error=error_content,
+            metadata={"task": self.task, "latency_seconds": latency}, # Consider removing latency_seconds from metadata
+            error=error_detail,
             latency=latency
         )
 
@@ -246,19 +263,28 @@ class HuggingFaceProvider(BaseModelProvider):
             return await asyncio.to_thread(self.generate, request)
         except Exception as e:
             logger.error(f"HuggingFaceProvider.agenerate error: {e}", exc_info=True)
+            err_detail = getattr(e, 'args_error_detail', None)
+            if not isinstance(err_detail, APIErrorDetail):
+                err_detail = APIErrorDetail(
+                    message=f"Async execution error in HuggingFaceProvider: {str(e)}",
+                    type="async_error"
+                )
             return ModelResponse(
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error=f"Async execution error: {str(e)}"
+                error=err_detail
             )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         logger.warning("HuggingFaceProvider.stream is a basic implementation.")
 
+        # Note: Streaming with local HuggingFace models often requires custom logic
+        # with the model's generate() method and TextIteratorStreamer.
+        # This basic implementation just runs full generation and yields chunks.
         response = self.generate(request)
         if response.error:
-            yield f"ERROR: {response.error}"
+            yield f"ERROR: APIErrorDetail: {response.error.message}" # Yield error message
         elif response.content:
             # Yield content in chunks to simulate streaming
             words = response.content.split(" ")
@@ -267,17 +293,19 @@ class HuggingFaceProvider(BaseModelProvider):
                     yield word + " "
                 else:
                     yield word
-                time.sleep(0.01)
+                time.sleep(0.01) # Simulate stream delay
         else:
             yield ""
 
     async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
         logger.warning("HuggingFaceProvider.astream is using asyncio.to_thread with self.stream.")
+        # This will inherit the basic error reporting of self.stream
         try:
             stream_items = await asyncio.to_thread(list, self.stream(request))
             for item in stream_items:
                 yield item
-                await asyncio.sleep(0)
+                await asyncio.sleep(0) # Ensure other async tasks can run
         except Exception as e:
             logger.error(f"HuggingFaceProvider.astream error during threaded execution: {e}", exc_info=True)
-            yield f"ERROR: Async streaming error: {str(e)}"
+            # Yielding a generic error message for async streaming issues
+            yield f"ERROR: APIErrorDetail: Async streaming error: {str(e)}"

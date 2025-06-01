@@ -11,7 +11,8 @@ from .base import (
     ModelType,
     ModelAPIError,
     ModelAPIConnectionError,
-    ModelAPIRateLimitError
+    ModelAPIRateLimitError,
+    APIErrorDetail
 )
 from .registry import ProviderRegistry
 from .config import ConfigManager
@@ -157,11 +158,23 @@ class UnifiedModelAPI:
         except Exception as e:
             logger.error(f"Error generating response via provider {provider.config.provider}: {e}")
             # Return a ModelResponse with error information
+            model_id_val = "unknown"
+            provider_val = "unknown"
+            if provider and hasattr(provider, 'config'):
+                model_id_val = provider.config.model_id
+                provider_val = provider.config.provider
+            elif isinstance(config, ModelConfig):
+                model_id_val = config.model_id
+                provider_val = config.provider
+            elif isinstance(config, dict):
+                model_id_val = config.get("model_id", "unknown")
+                provider_val = config.get("provider", "unknown")
+
             return ModelResponse(
                 content="",
-                model_id=provider.config.model_id if provider else (config.model_id if isinstance(config, ModelConfig) else config.get("model_id","unknown")),
-                provider=provider.config.provider if provider else (config.provider if isinstance(config, ModelConfig) else config.get("provider","unknown")),
-                error=str(e)
+                model_id=model_id_val,
+                provider=provider_val,
+                error=APIErrorDetail(message=str(e), type="unified_api_error", details={"exception_type": e.__class__.__name__})
             )
 
 
@@ -193,11 +206,23 @@ class UnifiedModelAPI:
             return response
         except Exception as e:
             logger.error(f"Error generating async response via provider {provider.config.provider}: {e}")
+            model_id_val = "unknown"
+            provider_val = "unknown"
+            if provider and hasattr(provider, 'config'):
+                model_id_val = provider.config.model_id
+                provider_val = provider.config.provider
+            elif isinstance(config, ModelConfig):
+                model_id_val = config.model_id
+                provider_val = config.provider
+            elif isinstance(config, dict):
+                model_id_val = config.get("model_id", "unknown")
+                provider_val = config.get("provider", "unknown")
+
             return ModelResponse(
                 content="",
-                model_id=provider.config.model_id if provider else (config.model_id if isinstance(config, ModelConfig) else config.get("model_id","unknown")),
-                provider=provider.config.provider if provider else (config.provider if isinstance(config, ModelConfig) else config.get("provider","unknown")),
-                error=str(e)
+                model_id=model_id_val,
+                provider=provider_val,
+                error=APIErrorDetail(message=str(e), type="unified_api_error", details={"exception_type": e.__class__.__name__})
             )
 
     def _infer_provider(self, model_id: str) -> str:
@@ -236,55 +261,74 @@ class UnifiedModelAPI:
         )
         return "local"
 
-    def create_test_subject(self, model_id_or_provider: str, **config_kwargs) -> 'TestSubjectWrapper':
+    def create_test_subject(self, model_id_or_provider: Union[str, ModelConfig], **config_kwargs) -> 'TestSubjectWrapper':
         """Create a test subject model wrapper."""
-        provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
-        model_id = model_id_or_provider if provider_name != model_id_or_provider else \
-                   (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
+        if isinstance(model_id_or_provider, ModelConfig):
+            config = model_id_or_provider
+            if config.usage_type != ModelType.TEST_SUBJECT:
+                # Optionally, log a warning or enforce strict type matching
+                logger.warning(f"Overriding usage_type of provided ModelConfig from {config.usage_type} to {ModelType.TEST_SUBJECT}")
+                config.usage_type = ModelType.TEST_SUBJECT
+        else:
+            provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
+            model_id = model_id_or_provider if provider_name != model_id_or_provider else \
+                       (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
 
-        if not model_id:
-             raise ValueError(f"Could not determine model_id for test subject with provider {provider_name}")
+            if not model_id:
+                 raise ValueError(f"Could not determine model_id for test subject with provider {provider_name}")
 
-        config = ModelConfig(
-            provider=provider_name,
-            model_id=model_id,
-            usage_type=ModelType.TEST_SUBJECT,
-            **config_kwargs
-        )
+            config = ModelConfig(
+                provider=provider_name,
+                model_id=model_id,
+                usage_type=ModelType.TEST_SUBJECT,
+                **config_kwargs
+            )
         return TestSubjectWrapper(self, config)
 
-    def create_evaluator(self, model_id_or_provider: str, **config_kwargs) -> 'EvaluatorWrapper':
+    def create_evaluator(self, model_id_or_provider: Union[str, ModelConfig], **config_kwargs) -> 'EvaluatorWrapper':
         """Create an evaluator model wrapper."""
-        provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
-        model_id = model_id_or_provider if provider_name != model_id_or_provider else \
-                   (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
+        if isinstance(model_id_or_provider, ModelConfig):
+            config = model_id_or_provider
+            if config.usage_type != ModelType.EVALUATOR:
+                logger.warning(f"Overriding usage_type of provided ModelConfig from {config.usage_type} to {ModelType.EVALUATOR}")
+                config.usage_type = ModelType.EVALUATOR
+        else:
+            provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
+            model_id = model_id_or_provider if provider_name != model_id_or_provider else \
+                       (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
 
-        if not model_id:
-             raise ValueError(f"Could not determine model_id for evaluator with provider {provider_name}")
-             
-        config = ModelConfig(
-            provider=provider_name,
-            model_id=model_id,
-            usage_type=ModelType.EVALUATOR,
-            **config_kwargs
-        )
+            if not model_id:
+                 raise ValueError(f"Could not determine model_id for evaluator with provider {provider_name}")
+
+            config = ModelConfig(
+                provider=provider_name,
+                model_id=model_id,
+                usage_type=ModelType.EVALUATOR,
+                **config_kwargs
+            )
         return EvaluatorWrapper(self, config)
 
-    def create_rag(self, model_id_or_provider: str, **config_kwargs) -> 'RAGWrapper':
+    def create_rag(self, model_id_or_provider: Union[str, ModelConfig], **config_kwargs) -> 'RAGWrapper':
         """Create a RAG model wrapper."""
-        provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
-        model_id = model_id_or_provider if provider_name != model_id_or_provider else \
-                   (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
-        
-        if not model_id:
-             raise ValueError(f"Could not determine model_id for RAG with provider {provider_name}")
+        if isinstance(model_id_or_provider, ModelConfig):
+            config = model_id_or_provider
+            if config.usage_type != ModelType.RAG:
+                logger.warning(f"Overriding usage_type of provided ModelConfig from {config.usage_type} to {ModelType.RAG}")
+                config.usage_type = ModelType.RAG
+        else:
+            provider_name = config_kwargs.pop("provider", None) or self._infer_provider(model_id_or_provider)
+            model_id = model_id_or_provider if provider_name != model_id_or_provider else \
+                       (config_kwargs.pop("model_id", None) or self.config_manager.get_default_model(provider_name))
 
-        config = ModelConfig(
-            provider=provider_name,
-            model_id=model_id,
-            usage_type=ModelType.RAG,
-            **config_kwargs
-        )
+            if not model_id:
+                 raise ValueError(f"Could not determine model_id for RAG with provider {provider_name}")
+
+            config = ModelConfig(
+                provider=provider_name,
+                model_id=model_id,
+                usage_type=ModelType.RAG,
+                **config_kwargs
+            )
         return RAGWrapper(self, config)
 
     def list_providers(self) -> List[str]:
@@ -324,10 +368,12 @@ class TestSubjectWrapper(BaseLLMInterface):
             **request_kwargs
         )
         if response.error:
-            logger.error(f"TestSubjectWrapper: Error from API: {response.error}")
+            # Accessing the message attribute of APIErrorDetail
+            error_message = response.error.message if response.error else "Unknown error"
+            logger.error(f"TestSubjectWrapper: Error from API: {error_message}")
             # How BaseLLMInterface expects errors to be handled? Raise or return error string?
-            # For now, returning a string indicating error, consistent with user's plan for ModelResponse.content
-            return f"Error: {response.error}"
+            # For now, returning a string indicating error.
+            return f"Error: {error_message}"
         return response.content
 
     @classmethod
@@ -366,8 +412,9 @@ class EvaluatorWrapper: # Not inheriting from a base in user plan, but might nee
             **kwargs
         )
         if response.error:
-            logger.error(f"EvaluatorWrapper: Error from API: {response.error}")
-            return {"error": response.error, "raw_response": ""}
+            error_message = response.error.message if response.error else "Unknown error"
+            logger.error(f"EvaluatorWrapper: Error from API: {error_message}")
+            return {"error": error_message, "raw_response": ""} # Return error message string
             
         return self._parse_evaluation_response(response.content)
 
@@ -405,8 +452,9 @@ class RAGWrapper(BaseRAGModel):
             **request_kwargs
         )
         if response.error:
-            logger.error(f"RAGWrapper: Error from API: {response.error}")
-            return f"Error: {response.error}"
+            error_message = response.error.message if response.error else "Unknown error"
+            logger.error(f"RAGWrapper: Error from API: {error_message}")
+            return f"Error: {error_message}" # Return error message string
         return response.content
 
     def _build_rag_prompt(self, context_documents: List[str], query_text: str) -> str:

@@ -265,7 +265,7 @@ Configuring components (like evaluators, test subjects, or RAG models that use t
 When a component uses `UnifiedLLM`, `UnifiedRAG`, or interacts directly with `UnifiedModelAPI.generate()`, the choice of LLM is determined by the `ModelConfig` (or a dictionary that gets converted into one). The most important fields are:
 
 *   **`provider: str`**: (Mandatory) The name of the provider to use. This must match one of the registered provider names (e.g., `"anthropic"`, `"google"`, `"huggingface"`, `"generic_rest"`, `"local"`).
-*   **`model_id: str`**: (Mandatory) The specific model identifier for the chosen provider (e.g., `"claude-3-sonnet-20240229"`, `"gemini-1.5-pro-latest"`, `"TinyLlama/TinyLlama-1.1B-Chat-v1.0"` for HuggingFace, or the API URL for `generic_rest`).
+*   **`model_id: str`**: (Mandatory) The specific model identifier for the chosen provider (e.g., `"claude-3-sonnet-20240229"`, `"gemini-1.5-pro-latest"`, `"TinyLlama/TinyLlama-1.1B-Chat-v1.0"` for HuggingFace). For `generic_rest`, this should be a descriptive name for your endpoint (e.g., "my-custom-summarizer"), while the actual URL goes into `api_url`.
 *   **`api_key: Optional[str]`**: The API key for the service.
     *   If provided explicitly here, it will be used.
     *   If `None` (default), the `UnifiedModelAPI` (via `ConfigManager` and the specific provider's `_setup` logic) will attempt to find it from environment variables (e.g., `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `HF_TOKEN`). Some providers (like `GoogleProvider`) might also support default credentials in managed environments.
@@ -312,9 +312,9 @@ hf_llm_cpu = UnifiedLLM(
 # Or using UnifiedLLM directly:
 generic_api_llm = UnifiedLLM(
     provider="generic_rest",
-    model_id="http://my.custom.llm/api/generate", # model_id is the URL for generic_rest
+    model_id="my-custom-llm-service", # Descriptive name for the generic REST service
     api_key="my_generic_api_secret_key",          # Auth for this generic API
-    api_url="http://my.custom.llm/api/generate",  # Actual endpoint URL
+    api_url="http://my.custom.llm/api/generate",  # Actual endpoint URL for the service
     provider_options={
         "prompt_key": "my_prompt_field",
         "output_key": "choices[0].text", # Example for a nested output

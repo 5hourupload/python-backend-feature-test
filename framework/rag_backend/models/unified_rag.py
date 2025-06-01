@@ -43,23 +43,21 @@ class UnifiedRAG(BaseRAGModel):
         """
         self.api_manager = get_unified_api() # Get the singleton instance
 
-        # Reconstruct kwargs for create_rag, similar to UnifiedLLM
-        wrapper_kwargs = {"provider": provider}
-        if api_key is not None: wrapper_kwargs["api_key"] = api_key
-        if api_url is not None: wrapper_kwargs["api_url"] = api_url
-        if temperature is not None: wrapper_kwargs["temperature"] = temperature
-        if max_tokens is not None: wrapper_kwargs["max_tokens"] = max_tokens
-        if timeout is not None: wrapper_kwargs["timeout"] = timeout
-        if max_retries is not None: wrapper_kwargs["max_retries"] = max_retries
-        if provider_options: wrapper_kwargs["provider_options"] = provider_options
-        
-        # ModelType.RAG is set by create_rag internally.
+        model_config = ModelConfig(
+            provider=provider,
+            model_id=model_id,
+            api_key=api_key,
+            api_url=api_url,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
+            provider_options=provider_options if provider_options else {}, # Ensure it's a dict
+            usage_type=ModelType.RAG
+        )
 
         try:
-            self.wrapper = self.api_manager.create_rag(
-                model_id_or_provider=model_id, # Pass model_id here
-                **wrapper_kwargs # Pass other config as kwargs
-            )
+            self.wrapper = self.api_manager.create_rag(model_config)
             logger.info(f"UnifiedRAG initialized with provider '{provider}', model_id '{model_id}'.")
         except Exception as e:
             logger.error(f"Error initializing UnifiedRAG with provider '{provider}', model_id '{model_id}': {e}", exc_info=True)

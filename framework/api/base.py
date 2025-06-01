@@ -36,6 +36,15 @@ class ModelConfig:
     # Additional metadata
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+
+@dataclass
+class APIErrorDetail:
+    message: str
+    code: Optional[str] = None
+    type: Optional[str] = None
+    details: Optional[Dict[str, Any]] = field(default_factory=dict)
+
+
 @dataclass
 class ModelRequest:
     """Standard request format for all models."""
@@ -59,7 +68,7 @@ class ModelResponse:
     provider: str
     usage: Optional[Dict[str, int]] = None  # tokens used, etc.
     metadata: Dict[str, Any] = field(default_factory=dict)
-    error: Optional[str] = None
+    error: Optional[APIErrorDetail] = None # Changed from Optional[str]
     latency: Optional[float] = None
 
 class BaseModelProvider(ABC):
