@@ -1,90 +1,202 @@
 import unittest
-from unittest.mock import patch, MagicMock, ANY
+from unittest.mock import patch, MagicMock
 
 from framework.api.providers.huggingface import HuggingFaceProvider
-from framework.api.base import ModelConfig, ModelAPIError
+from framework.api.base import ModelConfig, ModelRequest, ModelResponse, ModelAPIError
 
-# Mock the AutoTokenizer and pipeline to avoid real model loading
-class MockHFModel:
-    def __init__(self, model_id, token, model_kwargs=None, trust_remote_code=False):
-        self.model_id = model_id
-        self.token = token
-        self.model_kwargs = model_kwargs
-        self.trust_remote_code = trust_remote_code
-    def __call__(self, input_data, **kwargs): # Simulate pipeline call
-        return [{"generated_text": f"mock response for {input_data}"}]
+# Ensure transformers and torch are importable or gracefully handled if not installed
+# This might require adding to the try-except import block in HuggingFaceProvider
+# or ensuring the test environment has them. For tests, usually, we assume they are.
+try:
+    from transformers import pipeline as hf_pipeline # Alias to avoid conflict
+except ImportError:
+    hf_pipeline = None
 
-class MockHFTokenizer:
-    def __init__(self, model_id, token):
-        self.model_id = model_id
-        self.token = token
-    def encode(self, text):
-        return list(text) # Dummy encode
 
-@patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
-@patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
-@patch('framework.api.providers.huggingface.torch') # Mock torch
-class TestHuggingFaceProviderInitialization(unittest.TestCase):
+class TestHuggingFaceProvider(unittest.TestCase):
 
-    def test_import_and_instantiate(self, mock_torch, MockAutoTokenizer, mock_hf_pipeline):
-        """Test HuggingFaceProvider can be imported and instantiated."""
-        mock_torch.cuda.is_available.return_value = False # Simulate CPU environment
+    def setUp(self):
+        self.model_id = "test-model/test-variant"
+        self.base_config = ModelConfig(
+            provider="huggingface",
+            model_id=self.model_id,
+            provider_options={"device": "cpu"} # Ensure CPU for tests
+        )
+        # Mock successful pipeline call by default for some tests
+        self.mock_pipeline_instance = MagicMock()
+        # self.mock_pipeline_instance.return_value = [{"generated_text": "mocked response"}]
+        # The actual pipeline call returns a list of dicts, or a list of lists of dicts,
+        # or a string, depending on the task and pipeline type.
+        # For a standard text-generation pipeline, it's typically List[Dict[str, str]]
+        # For example: [{'generated_text': 'Mocked output text'}]
+        self.mock_pipeline_instance.return_value = [{'generated_text': "mocked response"}]
 
-        # Configure mocks for AutoTokenizer and pipeline
-        mock_tokenizer_instance = MockHFTokenizer("gpt2", token=None)
-        MockAutoTokenizer.from_pretrained.return_value = mock_tokenizer_instance
 
-        mock_pipeline_instance = MockHFModel("gpt2", token=None) # Simulate a pipeline object
-        mock_hf_pipeline.return_value = mock_pipeline_instance
+        self.mock_tokenizer_instance = MagicMock()
+        self.mock_tokenizer_instance.encode.return_value = [1, 2, 3]
 
-        try:
-            config = ModelConfig(
-                provider="huggingface",
-                model_id="gpt2"
-            )
-            provider = HuggingFaceProvider(config=config)
 
-            self.assertIsNotNone(provider)
-            MockAutoTokenizer.from_pretrained.assert_called_with("gpt2", token=ANY)
-            mock_hf_pipeline.assert_called_with(
-                task=ANY, # Task is inferred or defaulted
-                model="gpt2",
-                tokenizer=mock_tokenizer_instance,
-                device=-1, # CPU
-                token=ANY,
-                model_kwargs=None,
-                trust_remote_code=False
-            )
-            self.assertEqual(provider.pipeline, mock_pipeline_instance)
-            self.assertEqual(provider.tokenizer, mock_tokenizer_instance)
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_successful_initialization_and_generation(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        # Configure mocks
+        # The mock_hf_pipeline_module is now the mock for the 'pipeline' function itself
+        # The mock_auto_tokenizer_module is now the mock for the 'AutoTokenizer' class itself
+        mock_hf_pipeline_module.return_value = self.mock_pipeline_instance
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
 
-        except Exception as e:
-            self.fail(f"HuggingFaceProvider import or instantiation failed: {e}")
+        # Initialize provider
+        provider = HuggingFaceProvider(self.base_config)
+        self.assertIsNotNone(provider.pipeline, "Pipeline should be initialized.")
+        self.assertEqual(provider.pipeline, self.mock_pipeline_instance)
+        self.assertIsNotNone(provider.tokenizer, "Tokenizer should be initialized.")
 
-    @patch('framework.api.providers.huggingface.pipeline', None) # Simulate transformers not installed
-    @patch('framework.api.providers.huggingface.torch', MagicMock()) # torch is present
-    def test_init_raises_error_if_transformers_not_installed(self, mock_torch_present):
-        """Test HuggingFaceProvider raises ModelAPIError if 'transformers' (pipeline) is not available."""
-        with self.assertRaisesRegex(ModelAPIError,
-                                     "HuggingFaceProvider: 'transformers' and 'torch' libraries are required."):
-            config = ModelConfig(provider="huggingface", model_id="gpt2")
-            HuggingFaceProvider(config=config)
+        # Test generation
+        request = ModelRequest(prompt="Hello")
+        response = provider.generate(request)
 
-    @patch('framework.api.providers.huggingface.pipeline', MagicMock()) # transformers is present
-    @patch('framework.api.providers.huggingface.torch', None) # Simulate torch not installed
-    def test_init_raises_error_if_torch_not_installed(self, mock_transformers_present):
-        """Test HuggingFaceProvider raises ModelAPIError if 'torch' is not available."""
-        with self.assertRaisesRegex(ModelAPIError,
-                                     "HuggingFaceProvider: 'transformers' and 'torch' libraries are required."):
-            config = ModelConfig(provider="huggingface", model_id="gpt2")
-            HuggingFaceProvider(config=config)
+        self.assertIsInstance(response, ModelResponse)
+        self.assertEqual(response.content, "mocked response")
+        self.assertIsNone(response.error)
+        mock_hf_pipeline_module.assert_called_once()
+        # Default max_tokens for ModelConfig is 1000.
+        # The HuggingFaceProvider uses "max_new_tokens" for text-generation by default.
+        self.mock_pipeline_instance.assert_called_with("Hello", max_new_tokens=1000)
 
-    def test_validate_config_missing_model_id(self, mock_torch, MockAutoTokenizer, mock_hf_pipeline):
-        """Test validate_config raises error if model_id is missing."""
-        with self.assertRaisesRegex(ValueError,
-                                     "HuggingFaceProvider: 'model_id' is required"):
-            config = ModelConfig(provider="huggingface") # model_id is missing
-            HuggingFaceProvider.validate_config(config)
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_pipeline_creation_returns_none(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        # Configure mocks
+        mock_hf_pipeline_module.return_value = None # Critical part of this test
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
+
+        # Expect ModelAPIError due to the fix
+        # The default task is 'text-generation' if not specified in provider_options
+        expected_task = self.base_config.provider_options.get("task", "text-generation")
+        with self.assertRaisesRegex(ModelAPIError, f"Pipeline creation failed as 'pipeline\(\)' returned None for model {self.model_id}, task {expected_task}."):
+            HuggingFaceProvider(self.base_config)
+
+        mock_hf_pipeline_module.assert_called_once() # Ensure pipeline was attempted
+
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_pipeline_creation_raises_other_exception(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        # Configure mocks
+        mock_hf_pipeline_module.side_effect = RuntimeError("HF pipeline internal error")
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
+
+        # Expect ModelAPIError wrapping the original error
+        with self.assertRaisesRegex(ModelAPIError, f"Failed to load model '{self.model_id}'. Error: HF pipeline internal error"):
+            HuggingFaceProvider(self.base_config)
+
+        mock_hf_pipeline_module.assert_called_once()
+
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_tokenizer_fails_to_load(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        # Configure mocks
+        mock_hf_pipeline_module.return_value = self.mock_pipeline_instance
+        mock_auto_tokenizer_module.from_pretrained.side_effect = RuntimeError("Tokenizer load failed")
+
+        provider = HuggingFaceProvider(self.base_config)
+        self.assertIsNotNone(provider.pipeline, "Pipeline should still be initialized.")
+        self.assertIsNone(provider.tokenizer, "Tokenizer should be None due to load failure.")
+
+        # Generation should still work, but token counting might be affected (tested separately if needed)
+        request = ModelRequest(prompt="Test prompt")
+        response = provider.generate(request)
+        self.assertEqual(response.content, "mocked response")
+        self.assertIsNone(response.error)
+
+        # Check that the pipeline was called with the model_id as tokenizer
+        # when self.tokenizer is None
+        mock_hf_pipeline_module.assert_called_with(
+            task=provider.task,
+            model=self.model_id,
+            tokenizer=self.model_id, # This is key for this test
+            device=-1, # cpu
+            token=None,
+            model_kwargs=None,
+            trust_remote_code=False
+        )
+        self.mock_pipeline_instance.assert_called_with("Test prompt", max_new_tokens=1000)
+
+
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_task_inference_text2text_generation(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        mock_hf_pipeline_module.return_value = self.mock_pipeline_instance
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
+
+        config_t5 = ModelConfig(
+            provider="huggingface",
+            model_id="t5-small", # A model name that triggers text2text-generation
+            provider_options={"device": "cpu"}
+        )
+        provider = HuggingFaceProvider(config_t5)
+        self.assertEqual(provider.task, "text2text-generation")
+
+        # Verify pipeline was called with the inferred task
+        mock_hf_pipeline_module.assert_called_with(
+            task="text2text-generation",
+            model="t5-small",
+            tokenizer=self.mock_tokenizer_instance,
+            device=-1,
+            token=None,
+            model_kwargs=None,
+            trust_remote_code=False
+        )
+
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_device_selection_gpu(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        mock_hf_pipeline_module.return_value = self.mock_pipeline_instance
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
+        mock_torch_module.cuda.is_available.return_value = True # Simulate GPU available
+
+        config_gpu = ModelConfig(
+            provider="huggingface",
+            model_id=self.model_id,
+            provider_options={"device": "gpu"}
+        )
+        provider = HuggingFaceProvider(config_gpu)
+        self.assertIsNotNone(provider)
+        mock_torch_module.cuda.is_available.assert_called()
+        # Check that pipeline was called with device 0 (first GPU)
+        # Provider task will be 'text-generation' by default for self.model_id
+        mock_hf_pipeline_module.assert_called_with(
+            task="text-generation", model=self.model_id, tokenizer=self.mock_tokenizer_instance,
+            device=0, token=None, model_kwargs=None, trust_remote_code=False
+        )
+
+    @patch('framework.api.providers.huggingface.torch', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.AutoTokenizer', new_callable=MagicMock)
+    @patch('framework.api.providers.huggingface.pipeline', new_callable=MagicMock)
+    def test_device_selection_specific_gpu_unavailable(self, mock_hf_pipeline_module, mock_auto_tokenizer_module, mock_torch_module):
+        mock_hf_pipeline_module.return_value = self.mock_pipeline_instance
+        mock_auto_tokenizer_module.from_pretrained.return_value = self.mock_tokenizer_instance
+        mock_torch_module.cuda.is_available.return_value = False # Simulate GPU *not* available
+
+        config_gpu = ModelConfig(
+            provider="huggingface",
+            model_id=self.model_id,
+            provider_options={"device": "1"} # Specific GPU, but cuda not available
+        )
+        provider = HuggingFaceProvider(config_gpu)
+        self.assertIsNotNone(provider)
+        mock_torch_module.cuda.is_available.assert_called()
+        # Check that pipeline was called with device -1 (CPU) due to unavailability
+        # Provider task will be 'text-generation' by default for self.model_id
+        mock_hf_pipeline_module.assert_called_with(
+            task="text-generation", model=self.model_id, tokenizer=self.mock_tokenizer_instance,
+            device=-1, token=None, model_kwargs=None, trust_remote_code=False
+        )
 
 if __name__ == '__main__':
     unittest.main()

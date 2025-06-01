@@ -33,10 +33,13 @@ class HuggingFaceProvider(BaseModelProvider):
     """
 
     def __init__(self, config: ModelConfig):
-        super().__init__(config)
+        # Initialize instance attributes FIRST
         self.pipeline = None
         self.tokenizer = None
         self.task = None
+        # THEN call super().__init__ which calls _setup() on the instance
+        super().__init__(config)
+        # DO NOT re-assign attributes to None here, as _setup() has populated them
 
     def _setup(self) -> None:
         """Load the model pipeline using transformers."""
@@ -79,9 +82,12 @@ class HuggingFaceProvider(BaseModelProvider):
             model_kwargs.update(quantization_config)
 
         # Determine the task for the pipeline
-        self.task = self.config.provider_options.get("task")
-
-        if not self.task:
+        explicit_task = self.config.provider_options.get("task")
+        if explicit_task:
+            self.task = explicit_task
+            logger.info(f"HuggingFaceProvider: Using explicitly set task '{self.task}' for model {model_id}.")
+        else:
+            # Existing inference logic
             if "t5" in model_id.lower() or "bart" in model_id.lower() or "pegasus" in model_id.lower():
                 self.task = "text2text-generation"
             else:
@@ -108,6 +114,9 @@ class HuggingFaceProvider(BaseModelProvider):
                 model_kwargs=model_kwargs if model_kwargs else None,
                 trust_remote_code=self.config.provider_options.get("trust_remote_code", False)
             )
+            if self.pipeline is None:
+                logger.error(f"HuggingFaceProvider: Transformers 'pipeline()' function returned None for model {model_id} and task {self.task} during setup. This may be due to resource issues or model incompatibility.")
+                raise ModelAPIError(f"HuggingFaceProvider: Pipeline creation failed as 'pipeline()' returned None for model {model_id}, task {self.task}.")
             logger.info(f"HuggingFaceProvider: Model '{model_id}' loaded successfully for task '{self.task}'.")
 
         except Exception as e:
