@@ -426,6 +426,50 @@ class RagQuery(BaseModel):
     configuration: Optional[Dict[str, Any]] = None
 
 
+# Milvus Document Management Models
+MilvusDocumentID = Union[int, str]
+
+class MilvusDocumentResponse(BaseModel):
+    id: MilvusDocumentID
+    page_content: str
+    metadata: Dict[str, Any]
+    collection_name: str
+
+class MilvusActionResponse(BaseModel):
+    status: str  # e.g., "success", "error"
+    message: str
+    doc_id: Optional[MilvusDocumentID] = None
+
+
+class MilvusCollectionDetailsResponse(BaseModel):
+    name: str
+    description: Optional[str] = None # Schema description might be None
+    num_entities: int
+    primary_field: Optional[str] = None
+    aliases: List[str]
+    auto_id: bool
+    consistency_level: str
+    fields: List[Dict[str, Any]]
+    indexes: List[Dict[str, Any]]
+    is_empty: bool
+    loaded_state: Optional[str] = None # For Milvus 2.3+
+    partitions: List[str]
+    # Potentially add more fields like num_partitions, created_utc_timestamp if available directly
+
+
+class MilvusDocumentInfo(BaseModel):
+    id: MilvusDocumentID
+    brief_info: Optional[str] = None
+    collection_name: str
+
+class PaginatedMilvusDocumentResponse(BaseModel):
+    documents: List[MilvusDocumentInfo]
+    total_count: Optional[int] = None
+    limit: int
+    offset: int
+    has_more: bool
+
+
 # Create an in-memory store for results with automatic cleanup
 _rag_results_store = {}
 _store_cleanup_lock = threading.Lock()
@@ -817,6 +861,520 @@ async def upload_pdf(file: UploadFile = File(...)):
 # Add RAG router to the app
 app.include_router(rag_router)
 
+# Placeholder for Milvus router (to be fully initialized later)
+milvus_router = APIRouter(prefix="/milvus", tags=["milvus_ops"])
+
+# Import Collection, utility, and DataType from pymilvus for the new endpoints
+from pymilvus import Collection, utility, DataType
+
+@milvus_router.get("/documents/{doc_id}", response_model=MilvusDocumentResponse)
+async def view_document(doc_id: MilvusDocumentID, collection_name: Optional[str] = Query(COLLECTION_NAME)):
+    """
+    Retrieve a single document from a specified Milvus collection by its ID.
+    """
+    try:
+        logger.info(f"Attempting to view document with id '{doc_id}' from collection '{collection_name}'")
+
+        # Check if the collection exists
+        if not utility.has_collection(collection_name, using="default"):
+            logger.warning(f"Collection '{collection_name}' not found.")
+            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
+
+        milvus_collection = Collection(collection_name, using="default")
+
+        # Determine primary key field name
+        # A more robust method would be to inspect milvus_collection.schema.primary_field.name
+        # For now, using the provided logic.
+        if collection_name == "ComplyAI_Direct":
+            pk_field = "id"
+        elif collection_name == COLLECTION_NAME: # ComplyAI_New (default)
+            # Langchain Milvus integration typically uses "pk" as the primary key field name
+            # when it auto-creates it. If the collection was created differently, this might need adjustment.
+            # Let's try to inspect schema, otherwise fallback to "pk"
+            try:
+                pk_field = milvus_collection.schema.primary_field.name
+                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
+            except Exception as e:
+                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'pk'.")
+                pk_field = "pk" # Default for Langchain Milvus if not specified
+        else:
+            # For other collections, attempt to get from schema or default to 'id'
+            try:
+                pk_field = milvus_collection.schema.primary_field.name
+                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
+            except Exception as e:
+                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'id'.")
+                pk_field = "id"
+
+
+        # Load collection if not already loaded (Milvus typically auto-loads on query, but explicit is safer)
+        if not milvus_collection.has_index():
+             logger.info(f"Collection '{collection_name}' has no index. Data might not be loaded or searchable efficiently.")
+        # milvus_collection.load() # .load() can be time-consuming, often not needed before query if data is small or auto-loaded.
+        # Let's check num_entities to see if it's empty, which might imply not loaded or actually empty.
+        stats = milvus_collection.num_entities
+        logger.info(f"Collection '{collection_name}' current entity count: {stats}")
+
+
+        # Construct query expression
+        if isinstance(doc_id, int):
+            expr = f"{pk_field} == {doc_id}"
+        else: # str
+            expr = f'{pk_field} == "{doc_id}"'
+        logger.info(f"Executing query on '{collection_name}' with expression: '{expr}'")
+
+        # Query Milvus
+        # output_fields=["*", pk_field] might be redundant if pk_field is already in "*"
+        # For Langchain created collections, "text" or "page_content" is usually the text field.
+        # Metadata is often a JSON string in a field named "metadata".
+        # For ComplyAI_Direct, text is in 'metadata' (which is a string, not dict)
+        # For ComplyAI_New, text is in 'page_content', metadata in 'metadata' (dict)
+
+        output_fields_list = ["*"] # Start with all fields
+        # Ensure pk_field is explicitly requested if not already part of "*" in some Milvus versions/setups
+        if pk_field not in output_fields_list:
+            output_fields_list.append(pk_field)
+
+        results = milvus_collection.query(expr=expr, output_fields=output_fields_list, limit=1)
+        logger.debug(f"Query results: {results}")
+
+        if not results:
+            logger.warning(f"Document with id '{doc_id}' not found in collection '{collection_name}'.")
+            raise HTTPException(status_code=404, detail=f"Document with id '{doc_id}' not found in collection '{collection_name}'")
+
+        doc_data = results[0]
+
+        # Extract page_content and metadata based on collection type
+        page_content = ""
+        metadata_dict = {}
+
+        if collection_name == "ComplyAI_Direct":
+            # In ComplyAI_Direct, the 'metadata' field stores the text content directly.
+            # There isn't a separate 'page_content' or structured metadata field from the upload logic.
+            page_content = doc_data.get("metadata", "") # The text is in the 'metadata' field for this specific collection
+            # Other fields in doc_data could be considered metadata if any (e.g. 'id' is already handled)
+            # For ComplyAI_Direct, we don't have other specific metadata fields from the provided upload logic.
+            # We will just pass other non-essential fields if any.
+            metadata_dict = {k: v for k, v in doc_data.items() if k not in [pk_field, "vector", "metadata"]}
+
+        elif collection_name == COLLECTION_NAME: # ComplyAI_New (default Langchain collection)
+            page_content = doc_data.get("page_content", "")
+            # Metadata from Langchain is typically stored in a 'metadata' field as a dict.
+            raw_metadata = doc_data.get("metadata", {})
+            if isinstance(raw_metadata, dict):
+                 metadata_dict = {k: v for k, v in raw_metadata.items()} # Use as is
+            elif isinstance(raw_metadata, str): # If metadata is a string, try to parse as JSON
+                try:
+                    metadata_dict = json.loads(raw_metadata)
+                except json.JSONDecodeError:
+                    logger.warning(f"Could not parse metadata string for doc_id {doc_id} in {collection_name}: {raw_metadata}")
+                    metadata_dict = {"raw_metadata": raw_metadata} # Store as is if not parsable
+            # Add any other top-level fields from doc_data to metadata_dict, excluding known ones
+            for k, v in doc_data.items():
+                if k not in [pk_field, "vector", "page_content", "metadata"]:
+                    metadata_dict[k] = v
+        else: # Fallback for other collections
+            page_content = doc_data.get("text", doc_data.get("page_content", "")) # Try common text fields
+            raw_metadata = doc_data.get("metadata", {})
+            if isinstance(raw_metadata, dict):
+                 metadata_dict = {k: v for k, v in raw_metadata.items()}
+            elif isinstance(raw_metadata, str):
+                try:
+                    metadata_dict = json.loads(raw_metadata)
+                except json.JSONDecodeError:
+                    metadata_dict = {"raw_metadata": raw_metadata}
+            for k, v in doc_data.items():
+                if k not in [pk_field, "vector", "text", "page_content", "metadata"]:
+                    metadata_dict[k] = v
+
+        # Ensure 'id' in the response is the actual document ID queried for
+        response_doc_id = doc_data.get(pk_field)
+        if response_doc_id is None:
+             logger.error(f"Primary key field '{pk_field}' not found in query result for doc_id '{doc_id}' in '{collection_name}'. Result: {doc_data}")
+             raise HTTPException(status_code=500, detail=f"Primary key field '{pk_field}' not found in query result.")
+
+
+        return MilvusDocumentResponse(
+            id=response_doc_id, # Use the actual PK value from the document
+            page_content=page_content,
+            metadata=metadata_dict,
+            collection_name=collection_name
+        )
+
+    except HTTPException: # Re-raise HTTPExceptions directly
+        raise
+    except Exception as e:
+        logger.error(f"Error viewing document '{doc_id}' in '{collection_name}': {e}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=f"Error viewing document: {str(e)}")
+
+
+@milvus_router.delete("/documents/{doc_id}", response_model=MilvusActionResponse)
+async def delete_document(doc_id: MilvusDocumentID, collection_name: Optional[str] = Query(COLLECTION_NAME)):
+    """
+    Delete a single document from a specified Milvus collection by its ID.
+    """
+    try:
+        logger.info(f"Attempting to delete document with id '{doc_id}' from collection '{collection_name}'")
+
+        # Check if the collection exists
+        if not utility.has_collection(collection_name, using="default"):
+            logger.warning(f"Collection '{collection_name}' not found for deletion.")
+            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
+
+        milvus_collection = Collection(collection_name, using="default")
+
+        # Determine primary key field name (consistent with view_document)
+        if collection_name == "ComplyAI_Direct":
+            pk_field = "id"
+        elif collection_name == COLLECTION_NAME: # ComplyAI_New
+            try:
+                pk_field = milvus_collection.schema.primary_field.name
+                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
+            except Exception as e:
+                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'pk'.")
+                pk_field = "pk"
+        else:
+            try:
+                pk_field = milvus_collection.schema.primary_field.name
+                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
+            except Exception as e:
+                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'id'.")
+                pk_field = "id"
+
+        # Load collection data into memory for searching and deletion
+        # This is important for delete operations to work correctly.
+        logger.info(f"Loading collection '{collection_name}' for deletion operation.")
+        milvus_collection.load() # Essential for delete operations based on expressions
+
+        # Construct query expression
+        if isinstance(doc_id, int):
+            expr = f"{pk_field} == {doc_id}"
+        else:  # str
+            expr = f'{pk_field} == "{doc_id}"'
+        logger.info(f"Constructed expression for document check/deletion: '{expr}'")
+
+        # First, query to see if the document exists
+        # Querying before delete is a good practice to provide specific "not found" message
+        # and to avoid trying to delete non-existent data.
+        query_result = milvus_collection.query(expr=expr, output_fields=[pk_field], limit=1)
+        logger.debug(f"Pre-deletion query result: {query_result}")
+
+        if not query_result:
+            logger.warning(f"Document with id '{doc_id}' (expr: '{expr}') not found in collection '{collection_name}' for deletion.")
+            raise HTTPException(status_code=404, detail=f"Document with id '{doc_id}' not found for deletion in collection '{collection_name}'")
+
+        # Perform deletion
+        logger.info(f"Attempting deletion with expression: '{expr}' on collection '{collection_name}'")
+        delete_result = milvus_collection.delete(expr)
+        logger.info(f"Deletion result: Primary Keys deleted: {delete_result.primary_keys}, Count: {delete_result.delete_count}")
+
+        # Milvus might require a flush for changes to be persisted immediately
+        # and reflected in subsequent queries or counts.
+        # utility.flush([collection_name]) # Consider if immediate flush is needed vs eventual consistency
+        # logger.info(f"Flushed collection '{collection_name}' after deletion.")
+
+
+        if delete_result.delete_count > 0:
+            return MilvusActionResponse(
+                status="success",
+                message=f"Document with id '{doc_id}' deleted successfully from collection '{collection_name}'.",
+                doc_id=doc_id
+            )
+        else:
+            # This case might occur if the document existed moments ago but was deleted by another process,
+            # or if there's an issue with the deletion mechanism not returning the correct count despite success.
+            logger.warning(f"Document with id '{doc_id}' was found but delete_count was 0. Expression: '{expr}'")
+            return MilvusActionResponse(
+                status="error",
+                message=f"Document with id '{doc_id}' found, but deletion reported 0 count. Check Milvus logs.",
+                doc_id=doc_id
+            )
+
+    except HTTPException:  # Re-raise HTTPExceptions directly
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting document '{doc_id}' in '{collection_name}': {e}")
+        logger.error(traceback.format_exc())
+        # Check if it's a Milvus specific error that might give more context
+        if "MilvusException" in str(type(e)):
+             # Milvus specific error messages can be more helpful
+            raise HTTPException(status_code=500, detail=f"Milvus error deleting document: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error deleting document: {str(e)}")
+
+
+@milvus_router.get("/collections", response_model=List[str])
+async def list_milvus_collections():
+    """
+    List all available collections in Milvus.
+    """
+    try:
+        logger.info("Attempting to list Milvus collections.")
+        collection_names = utility.list_collections(using="default")
+        logger.info(f"Successfully retrieved collections: {collection_names}")
+        return collection_names
+    except Exception as e:
+        logger.error(f"Failed to list Milvus collections: {e}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=f"Failed to list Milvus collections: {str(e)}")
+
+
+@milvus_router.get("/collections/{collection_name}/stats", response_model=MilvusCollectionDetailsResponse)
+async def get_milvus_collection_stats(collection_name: str):
+    """
+    Get detailed statistics and schema information for a specific Milvus collection.
+    """
+    try:
+        logger.info(f"Attempting to get stats for Milvus collection: '{collection_name}'")
+
+        if not utility.has_collection(collection_name, using="default"):
+            logger.warning(f"Collection '{collection_name}' not found for stats retrieval.")
+            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
+
+        milvus_collection = Collection(collection_name, using="default")
+
+        # Basic info
+        description = milvus_collection.description
+        num_entities = milvus_collection.num_entities
+        is_empty = milvus_collection.is_empty # Already a bool
+
+        # Schema related
+        schema = milvus_collection.schema
+        primary_field_name = schema.primary_field.name if schema.primary_field else None
+        auto_id = schema.auto_id
+
+        # Consistency level - an enum, so get its name or value
+        consistency_level_val = milvus_collection.consistency_level
+        consistency_level_str = str(consistency_level_val)
+        if hasattr(consistency_level_val, 'name'): # For enums
+            consistency_level_str = consistency_level_val.name
+
+        # Fields
+        fields_details = []
+        for field in schema.fields:
+            fields_details.append({
+                "name": field.name,
+                "type": str(field.dtype), # Convert dtype enum to string
+                "is_primary": field.is_primary,
+                "description": field.description,
+                "params": field.params # Include other params like dim for vectors, max_length for varchar
+            })
+
+        # Indexes
+        indexes_details = []
+        for index in milvus_collection.indexes:
+            # index_param_string = json.dumps(index.params) if index.params else "{}"
+            indexes_details.append({
+                "field_name": index.field_name,
+                "index_name": index.name, # Available in newer PyMilvus versions
+                "index_params": index.params # dict of params
+            })
+
+        # Aliases
+        aliases = utility.list_aliases(collection_name=collection_name, using="default")
+
+        # Partitions
+        partition_names = [p.name for p in milvus_collection.partitions]
+
+        # Loaded state (Milvus 2.3+) - use try-except for compatibility
+        loaded_state_str = None
+        try:
+            # In PyMilvus 2.4+, loaded_state is deprecated, use get_loading_progress() or check collection.state
+            # utility.load_state(collection_name, using="default") might be what we need
+            # collection.state was in Milvus 2.2.x
+            # For Milvus 2.3.x, utility.get_query_segment_info might be an indirect way or check replica status
+            # Let's try utility.load_state if available, or fallback
+            if hasattr(utility, 'load_state'):
+                load_info = utility.load_state(collection_name, using="default") # This is for segments, not collection itself
+                loaded_state_str = str(load_info) # This might not be what we want.
+                # A better approach for "is loaded":
+                # Check replica status or query segment info to infer load state.
+                # This is complex. For simplicity, we can try to see if it's queryable
+                # or rely on a simpler metric if available directly.
+                # Milvus 2.2 had collection.state, which was simpler.
+                # For now, will leave it as potentially None or a placeholder.
+                # A common way is to check if num_entities > 0 and it has an index and try a small query.
+                # The most direct way in Milvus 2.3+ to check if a collection is loaded to query nodes
+                # is via `utility.get_loading_progress(collection_name)`. If node_ids is not empty, it's on query nodes.
+                 # However, `get_loading_progress` returns dict, not a simple state string.
+                # For a simpler "loaded state", we can check if it has entities and an index.
+                # A more direct attribute like `collection.loaded()` doesn't exist.
+                # `milvus_collection.describe()` contains `load_status` in some versions. Let's try that.
+                collection_description = utility.describe_collection(collection_name, using="default")
+                loaded_state_str = collection_description.get("load_status", "Unknown") if hasattr(collection_description, "get") else "Unknown"
+
+
+            elif hasattr(milvus_collection, 'state'): # Older attribute
+                 loaded_state_str = str(milvus_collection.state)
+        except AttributeError:
+            logger.warning(f"Could not determine loaded_state for collection '{collection_name}' (AttributeError).")
+        except Exception as e: # Catch other Milvus errors for load state
+            logger.warning(f"Error determining loaded_state for collection '{collection_name}': {e}")
+
+
+        return MilvusCollectionDetailsResponse(
+            name=collection_name,
+            description=description,
+            num_entities=num_entities,
+            primary_field=primary_field_name,
+            aliases=aliases,
+            auto_id=auto_id,
+            consistency_level=consistency_level_str,
+            fields=fields_details,
+            indexes=indexes_details,
+            is_empty=is_empty,
+            loaded_state=loaded_state_str,
+            partitions=partition_names
+        )
+
+    except HTTPException: # Re-raise HTTPExceptions directly
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get stats for Milvus collection '{collection_name}': {e}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=f"Failed to get stats for collection '{collection_name}': {str(e)}")
+
+
+@milvus_router.get("/collections/{collection_name}/documents", response_model=PaginatedMilvusDocumentResponse)
+async def list_documents_in_collection(
+    collection_name: str,
+    limit: int = Query(20, ge=1, le=100), # Max 100 to prevent overload
+    offset: int = Query(0, ge=0)
+):
+    """
+    List documents in a specified Milvus collection with pagination.
+    """
+    try:
+        logger.info(f"Listing documents for collection '{collection_name}' with limit={limit}, offset={offset}")
+
+        if not utility.has_collection(collection_name, using="default"):
+            logger.warning(f"Collection '{collection_name}' not found for listing documents.")
+            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
+
+        milvus_collection = Collection(collection_name, using="default")
+
+        # Determine primary key field name and its type
+        pk_field_name = "id" # Default
+        pk_field_type = DataType.INT64 # Default
+        try:
+            primary_field = milvus_collection.schema.primary_field
+            if primary_field:
+                pk_field_name = primary_field.name
+                pk_field_type = primary_field.dtype
+                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field_name}' (Type: {pk_field_type})")
+            else: # Should not happen for a valid collection
+                logger.warning(f"No primary field found in schema for '{collection_name}'. Defaulting to '{pk_field_name}'.")
+        except Exception as e:
+            logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Defaulting to '{pk_field_name}'.")
+            # Fallback based on known collections if schema check fails
+            if collection_name == "ComplyAI_Direct":
+                pk_field_name = "id"
+                pk_field_type = DataType.INT64
+            elif collection_name == COLLECTION_NAME: # ComplyAI_New
+                pk_field_name = "pk" # Langchain default
+                # Langchain can use INT64 or VARCHAR for PKs. Need to be careful.
+                # Assuming INT64 for now if schema fails, but ideally schema check works.
+                # For string PKs from Langchain, this might need adjustment if schema fails.
+                # Let's refine this part if specific issues arise with string PKs in Langchain.
+                # For now, we will assume utility.has_collection and schema inspection works.
+
+        # Determine brief_info field
+        brief_info_field_name = "page_content" # Default
+        if collection_name == "ComplyAI_Direct":
+            brief_info_field_name = "metadata" # Text is in metadata for this one
+        elif collection_name == COLLECTION_NAME: # ComplyAI_New
+            brief_info_field_name = "page_content"
+        else: # For other collections, try 'text' then 'page_content'
+            field_names_in_schema = [f.name for f in milvus_collection.schema.fields]
+            if "text" in field_names_in_schema:
+                brief_info_field_name = "text"
+            elif "page_content" in field_names_in_schema:
+                brief_info_field_name = "page_content"
+            # If neither, it might be that brief_info is not applicable or needs specific handling
+
+        output_fields = list(set([pk_field_name, brief_info_field_name]))
+        # Ensure vector field is NOT in output_fields for performance unless explicitly needed
+        vector_field_names = [f.name for f in milvus_collection.schema.fields if f.dtype == DataType.FLOAT_VECTOR or f.dtype == DataType.BINARY_VECTOR]
+        output_fields = [f for f in output_fields if f not in vector_field_names]
+
+
+        # Load collection - essential for query
+        logger.info(f"Loading collection '{collection_name}' for listing documents.")
+        milvus_collection.load()
+
+        # Construct a generic query expression
+        # Using expr="" is often not supported or reliable for iteration.
+        # A common approach is to use an expression on the primary key.
+        if pk_field_type == DataType.INT64:
+            expr = f"{pk_field_name} >= 0" # Assumes non-negative IDs, common for auto-generated int PKs
+        elif pk_field_type == DataType.VARCHAR:
+            # For string PKs, a "like %" or "not empty" expression is common.
+            # Using "pk_field_name != 'a_very_unique_non_matching_string'" is safer than "like %" if data can have anything.
+            # Or, if all string PKs are expected to have some length:
+            expr = f"{pk_field_name} != \"\"" # Assuming PKs are not empty strings.
+            # A more robust one if strlen is available: f"strlen({pk_field_name}) >= 0" - but this is not standard Milvus expr.
+        else:
+            # Fallback for unknown PK types - this might fail.
+            logger.warning(f"Unknown PK field type '{pk_field_type}' for '{pk_field_name}'. Using a potentially unreliable expression.")
+            expr = "1==1" # This is a placeholder, Milvus might require PK in expression.
+                         # A better fallback might be to try and find *any* indexed scalar field.
+
+        logger.info(f"Querying '{collection_name}' with expr='{expr}', limit={limit}, offset={offset}, output_fields={output_fields}")
+
+        # Milvus query expects expr to be non-empty if limit/offset are used without partition_names
+        # However, some versions might allow iterating all if expr is simple like "pk >= 0"
+        # If expr="" was intended, Milvus often defaults to error or requires specific iteration methods not used here.
+        # The problem statement suggested specific expressions for int/str PKs, so we follow that.
+
+        results = milvus_collection.query(
+            expr=expr,
+            output_fields=output_fields,
+            limit=limit,
+            offset=offset
+        )
+        logger.debug(f"Query results: {results}")
+
+        documents_info = []
+        for item in results:
+            doc_id_val = item.get(pk_field_name)
+            brief = item.get(brief_info_field_name, "")
+            if isinstance(brief, str) and len(brief) > 100:
+                brief = brief[:100] + "..."
+
+            documents_info.append(MilvusDocumentInfo(
+                id=doc_id_val,
+                brief_info=brief,
+                collection_name=collection_name
+            ))
+
+        total_count = None
+        has_more = False
+        try:
+            total_count = milvus_collection.num_entities
+            if total_count is not None:
+                has_more = (offset + len(documents_info)) < total_count
+        except Exception as e:
+            logger.warning(f"Could not retrieve total_count for '{collection_name}': {e}")
+
+
+        return PaginatedMilvusDocumentResponse(
+            documents=documents_info,
+            total_count=total_count,
+            limit=limit,
+            offset=offset,
+            has_more=has_more
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to list documents for collection '{collection_name}': {e}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=f"Failed to list documents in '{collection_name}': {str(e)}")
+
+
+# Include the Milvus router in the app
+app.include_router(milvus_router)
 
 @app.get("/api/rag/models")
 async def get_rag_models():
