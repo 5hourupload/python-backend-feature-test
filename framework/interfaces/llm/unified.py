@@ -45,51 +45,21 @@ class UnifiedLLM(BaseLLMInterface):
         """
         self.api_manager = get_unified_api() # Get the singleton instance
 
-        # Construct the ModelConfig dictionary, filtering out None values to allow
-        # ModelConfig dataclass defaults or ConfigManager defaults to take precedence.
-        config_params = {
-            "provider": provider,
-            "model_id": model_id,
-            "usage_type": ModelType.TEST_SUBJECT, # Explicitly set usage type
-        }
-        if api_key is not None:
-            config_params["api_key"] = api_key
-        if api_url is not None:
-            config_params["api_url"] = api_url
-        if temperature is not None:
-            config_params["temperature"] = temperature
-        if max_tokens is not None:
-            config_params["max_tokens"] = max_tokens
-        if timeout is not None:
-            config_params["timeout"] = timeout
-        if max_retries is not None:
-            config_params["max_retries"] = max_retries
-        if provider_options:
-            config_params["provider_options"] = provider_options
-        
-        # The TestSubjectWrapper expects a ModelConfig object.
-        # However, the UnifiedModelAPI's create_test_subject method takes model_id and kwargs
-        # which it then uses to build the ModelConfig internally.
-        # We will call create_test_subject which returns the wrapper.
-        
-        # We need to pass provider and model_id positionally or as known kwargs
-        # to create_test_subject, and the rest as other kwargs.
-        
-        # Reconstruct kwargs for create_test_subject
-        wrapper_kwargs = {"provider": provider} # provider is not a direct ModelConfig field but used by create_test_subject
-        if api_key is not None: wrapper_kwargs["api_key"] = api_key
-        if api_url is not None: wrapper_kwargs["api_url"] = api_url
-        if temperature is not None: wrapper_kwargs["temperature"] = temperature
-        if max_tokens is not None: wrapper_kwargs["max_tokens"] = max_tokens
-        if timeout is not None: wrapper_kwargs["timeout"] = timeout
-        if max_retries is not None: wrapper_kwargs["max_retries"] = max_retries
-        if provider_options: wrapper_kwargs["provider_options"] = provider_options
+        model_config = ModelConfig(
+            provider=provider,
+            model_id=model_id,
+            api_key=api_key,
+            api_url=api_url,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            max_retries=max_retries,
+            provider_options=provider_options if provider_options else {}, # Ensure it's a dict
+            usage_type=ModelType.TEST_SUBJECT
+        )
 
         try:
-            self.wrapper = self.api_manager.create_test_subject(
-                model_id_or_provider=model_id, # Pass model_id here
-                **wrapper_kwargs # Pass other config as kwargs
-            )
+            self.wrapper = self.api_manager.create_test_subject(model_config)
             logger.info(f"UnifiedLLM initialized with provider '{provider}', model_id '{model_id}'.")
         except Exception as e:
             logger.error(f"Error initializing UnifiedLLM with provider '{provider}', model_id '{model_id}': {e}", exc_info=True)

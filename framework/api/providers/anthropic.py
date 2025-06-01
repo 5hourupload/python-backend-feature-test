@@ -13,7 +13,8 @@ from ..base import (
     ModelResponse,
     ModelAPIError,
     ModelAPIConnectionError,
-    ModelAPIRateLimitError
+    ModelAPIRateLimitError,
+    APIErrorDetail
 )
 
 # Import requests
@@ -165,7 +166,7 @@ class AnthropicProvider(BaseModelProvider):
         payload = self._prepare_payload(request)
         logger.debug(f"📝 Prepared payload with {len(payload)} fields")
 
-        error_content: Optional[str] = None
+        error_detail: Optional[APIErrorDetail] = None
         response_content: str = ""
         usage_data: Optional[Dict[str, int]] = None
         response_metadata: Dict[str, Any] = {}
@@ -189,16 +190,24 @@ class AnthropicProvider(BaseModelProvider):
             data = api_response.json()
 
             if data.get("type") == "error":
-                err = data.get("error", {})
-                error_content = f"Anthropic API Error: {err.get('type')} - {err.get('message')}"
-                logger.error(f"❌ API Error: {error_content}")
+                err_data = data.get("error", {})
+                error_detail = APIErrorDetail(
+                    message=err_data.get('message', 'Unknown Anthropic API error'),
+                    type=err_data.get('type'),
+                    code=str(api_response.status_code) if hasattr(api_response, 'status_code') else None
+                )
+                logger.error(f"❌ API Error: {error_detail.message}")
             elif data.get("content") and isinstance(data["content"], list) and len(data["content"]) > 0:
                 # Extract text from the first content block
                 response_content = data["content"][0].get("text", "")
                 logger.debug(f"✅ Successfully extracted response: {len(response_content)} characters")
             else:
-                error_content = "Anthropic API: Unexpected response structure."
-                logger.error(f"❌ {error_content} Data: {data}")
+                error_detail = APIErrorDetail(
+                    message="Anthropic API: Unexpected response structure.",
+                    type="response_parsing_error",
+                    details={"response_data": data}
+                )
+                logger.error(f"❌ {error_detail.message} Data: {data}")
 
             usage_data = data.get("usage")
             response_metadata = {
@@ -208,29 +217,47 @@ class AnthropicProvider(BaseModelProvider):
             }
 
         except requests.exceptions.Timeout:
-            error_content = f"Request to Anthropic API timed out after {self.config.timeout}s"
-            logger.error(f"❌ Timeout: {error_content}")
-            raise ModelAPIConnectionError(error_content)
+            error_detail = APIErrorDetail(
+                message=f"Request to Anthropic API timed out after {self.config.timeout}s",
+                type="timeout_error",
+                code="TIMEOUT"
+            )
+            logger.error(f"❌ Timeout: {error_detail.message}")
+            # Re-raising with ModelAPIConnectionError is fine, error_detail will be caught by the caller if not handled here
+            raise ModelAPIConnectionError(error_detail.message)
         except requests.exceptions.ConnectionError as e:
-            error_content = f"Connection error to Anthropic API: {str(e)}"
-            logger.error(f"❌ Connection Error: {error_content}")
-            raise ModelAPIConnectionError(error_content)
+            error_detail = APIErrorDetail(
+                message=f"Connection error to Anthropic API: {str(e)}",
+                type="connection_error"
+            )
+            logger.error(f"❌ Connection Error: {error_detail.message}")
+            raise ModelAPIConnectionError(error_detail.message)
         except requests.exceptions.RequestException as e:
-            error_content = f"Anthropic API request failed: {str(e)}"
-            logger.error(f"❌ Request Error: {error_content}")
+            err_msg = f"Anthropic API request failed: {str(e)}"
+            err_code = str(e.response.status_code) if hasattr(e, 'response') and e.response is not None else None
+            err_type = "request_exception"
+            details = {}
             if hasattr(e, 'response') and e.response is not None:
                 logger.error(f"Error response status: {e.response.status_code}")
                 logger.error(f"Error response body: {e.response.text}")
+                details["response_body"] = e.response.text[:500] # Limit size
                 try:
-                    err_data = e.response.json()
-                    if err_data.get("type") == "error" and err_data.get("error"):
-                        error_content = f"Anthropic API Error: {err_data['error'].get('type')} - {err_data['error'].get('message')}"
+                    err_data_resp = e.response.json()
+                    if err_data_resp.get("type") == "error" and err_data_resp.get("error"):
+                        err_msg = err_data_resp['error'].get('message', err_msg)
+                        err_type = err_data_resp['error'].get('type', err_type)
                 except ValueError:
-                    pass
-            raise ModelAPIError(error_content) from e
+                    pass # Not a JSON response
+            error_detail = APIErrorDetail(message=err_msg, code=err_code, type=err_type, details=details)
+            logger.error(f"❌ Request Error: {error_detail.message}")
+            raise ModelAPIError(error_detail.message) from e # Or just set error_detail and return
         except Exception as e:
-            error_content = f"Unexpected error in AnthropicProvider: {str(e)}"
-            logger.exception(f"❌ Unexpected error: {error_content}")
+            error_detail = APIErrorDetail(
+                message=f"Unexpected error in AnthropicProvider: {str(e)}",
+                type="unexpected_error"
+            )
+            logger.exception(f"❌ Unexpected error: {error_detail.message}")
+            # For truly unexpected errors, we might not re-raise but just return the ModelResponse with error_detail
 
         latency = time.time() - start_time
         logger.debug(f"⏱️ Request completed in {latency:.2f} seconds")
@@ -241,7 +268,7 @@ class AnthropicProvider(BaseModelProvider):
             provider=self.get_provider_name(),
             usage=usage_data,
             metadata=response_metadata,
-            error=error_content,
+            error=error_detail, # Use the APIErrorDetail instance
             latency=latency
         )
 
@@ -252,11 +279,18 @@ class AnthropicProvider(BaseModelProvider):
             return await asyncio.to_thread(self.generate, request)
         except Exception as e:
             logger.error(f"❌ Async generate error: {e}", exc_info=True)
+            # Check if e already has an APIErrorDetail (e.g. if raised from generate)
+            err_detail = getattr(e, 'args_error_detail', None) # Custom attribute if we decide to pass it this way
+            if not isinstance(err_detail, APIErrorDetail): # Ensure it is the correct type
+                 err_detail = APIErrorDetail(
+                    message=f"Async execution error: {str(e)}",
+                    type="async_error"
+                )
             return ModelResponse(
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error=f"Async execution error: {str(e)}"
+                error=err_detail
             )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:

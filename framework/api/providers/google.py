@@ -15,7 +15,8 @@ from ..base import (
     ModelRequest,
     ModelResponse,
     ModelAPIError,
-    ModelAPIConnectionError
+    ModelAPIConnectionError,
+    APIErrorDetail
 )
 
 logger = logging.getLogger(__name__)
@@ -142,7 +143,7 @@ class GoogleProvider(BaseModelProvider):
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error="Empty prompt provided to GoogleProvider."
+                error=APIErrorDetail(message="Empty prompt provided to GoogleProvider.", type="user_error")
             )
 
         gen_config = self._prepare_generation_config(request)
@@ -162,11 +163,25 @@ class GoogleProvider(BaseModelProvider):
 
         except Exception as e:
             logger.error(f"GoogleProvider: Error during Gemini API call: {e}", exc_info=True)
-            error_content = str(e)
-            if "API key not valid" in str(e):
-                error_content = "Google API key not valid. Please check your key."
+            error_message = str(e)
+            error_type = "api_error"
+            error_code = None # Google's exceptions might have codes, but not easily accessible for all
+
+            if isinstance(e, genai.types.generation_types.BlockedPromptException):
+                error_message = "Content generation blocked by Google API due to prompt safety."
+                error_type = "blocked_prompt_error"
+            elif isinstance(e, genai.types.generation_types.StopCandidateException):
+                 error_message = "Content generation stopped by Google API due to safety settings on response."
+                 error_type = "blocked_response_error"
+            elif "API key not valid" in str(e):
+                error_message = "Google API key not valid. Please check your key."
+                error_type = "authentication_error"
             elif "permission" in str(e).lower() or "denied" in str(e).lower():
-                error_content = f"Permission denied by Google API: {str(e)}"
+                error_message = f"Permission denied by Google API: {str(e)}"
+                error_type = "permission_error"
+            # Add more specific Google API error types if needed
+
+            error_detail = APIErrorDetail(message=error_message, type=error_type, code=error_code)
 
         latency = time.time() - start_time
         return ModelResponse(
@@ -174,8 +189,8 @@ class GoogleProvider(BaseModelProvider):
             model_id=self.config.model_id,
             provider=self.get_provider_name(),
             usage=usage_data,
-            metadata={"latency_seconds": latency},
-            error=error_content,
+            metadata={"latency_seconds": latency}, # Consider removing if latency field in ModelResponse is sufficient
+            error=error_detail,
             latency=latency
         )
 
@@ -184,7 +199,7 @@ class GoogleProvider(BaseModelProvider):
             raise ModelAPIError("GoogleProvider: Model client not initialized.")
 
         start_time = time.time()
-        error_content: Optional[str] = None
+        error_detail: Optional[APIErrorDetail] = None
         response_text: str = ""
         usage_data: Optional[Dict[str, int]] = None
 
@@ -207,7 +222,7 @@ class GoogleProvider(BaseModelProvider):
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error="Empty prompt provided to GoogleProvider."
+                error=APIErrorDetail(message="Empty prompt provided to GoogleProvider.", type="user_error")
             )
 
         gen_config = self._prepare_generation_config(request)
@@ -225,7 +240,23 @@ class GoogleProvider(BaseModelProvider):
                 }
         except Exception as e:
             logger.error(f"GoogleProvider: Error during async Gemini API call: {e}", exc_info=True)
-            error_content = str(e)
+            # Similar error handling as in synchronous generate
+            error_message = str(e)
+            error_type = "api_error"
+            error_code = None
+            if isinstance(e, genai.types.generation_types.BlockedPromptException):
+                error_message = "Content generation blocked by Google API due to prompt safety."
+                error_type = "blocked_prompt_error"
+            elif isinstance(e, genai.types.generation_types.StopCandidateException):
+                 error_message = "Content generation stopped by Google API due to safety settings on response."
+                 error_type = "blocked_response_error"
+            elif "API key not valid" in str(e):
+                error_message = "Google API key not valid. Please check your key."
+                error_type = "authentication_error"
+            elif "permission" in str(e).lower() or "denied" in str(e).lower():
+                error_message = f"Permission denied by Google API: {str(e)}"
+                error_type = "permission_error"
+            error_detail = APIErrorDetail(message=error_message, type=error_type, code=error_code)
 
         latency = time.time() - start_time
         return ModelResponse(
@@ -233,14 +264,20 @@ class GoogleProvider(BaseModelProvider):
             model_id=self.config.model_id,
             provider=self.get_provider_name(),
             usage=usage_data,
-            metadata={"latency_seconds": latency},
-            error=error_content,
+            metadata={"latency_seconds": latency}, # Consider removing
+            error=error_detail,
             latency=latency
         )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
         if not self.model_client:
-            raise ModelAPIError("GoogleProvider: Model client not initialized.")
+            # This case should ideally not yield an error string directly,
+            # but ModelResponse is not suitable for a generator's immediate error.
+            # For now, this remains, but a more robust solution might involve
+            # how the UnifiedModelAPI handles stream setup failures.
+            yield "ERROR: GoogleProvider: Model client not initialized."
+            # raise ModelAPIError("GoogleProvider: Model client not initialized.") # Alternative
+            return
 
         contents_to_send: List[Dict[str, Any]] = []
         if request.messages:
@@ -257,7 +294,8 @@ class GoogleProvider(BaseModelProvider):
             contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
 
         if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
-            yield "ERROR: Empty prompt provided to GoogleProvider."
+            # Similar to above, direct error yield.
+            yield "ERROR: APIErrorDetail: Empty prompt provided to GoogleProvider."
             return
 
         gen_config = self._prepare_generation_config(request)
@@ -269,14 +307,30 @@ class GoogleProvider(BaseModelProvider):
                 stream=True
             )
             for chunk in stream_response:
-                yield self._parse_gemini_response(chunk)
+                parsed_content = self._parse_gemini_response(chunk)
+                # Check if parsed_content itself indicates an error (e.g., from _parse_gemini_response for blocked content)
+                if "Content generation blocked" in parsed_content: # Heuristic
+                    # Yielding an error detail as string here is tricky.
+                    # The caller of stream expects string content or string errors.
+                    yield f"ERROR: {parsed_content}" # Send the error message from parsing
+                    return # Stop streaming
+                yield parsed_content
         except Exception as e:
             logger.error(f"GoogleProvider: Error during streaming Gemini API call: {e}", exc_info=True)
-            yield f"ERROR: {str(e)}"
+            # Constructing APIErrorDetail here, but yielding its message.
+            error_message = str(e)
+            error_type = "api_error"
+            # (Similar logic as in generate/agenerate for specific Google exceptions if applicable to stream)
+            # For simplicity, using a generic error message for stream exceptions for now.
+            yield f"ERROR: APIErrorDetail: {error_message}"
+
 
     async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
         if not self.model_client:
-            raise ModelAPIError("GoogleProvider: Model client not initialized.")
+            # Similar to sync stream, direct error yield for now.
+            yield "ERROR: GoogleProvider: Model client not initialized."
+            # raise ModelAPIError("GoogleProvider: Model client not initialized.")
+            return
 
         contents_to_send: List[Dict[str, Any]] = []
         if request.messages:
@@ -293,7 +347,7 @@ class GoogleProvider(BaseModelProvider):
             contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
 
         if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
-            yield "ERROR: Empty prompt provided to GoogleProvider."
+            yield "ERROR: APIErrorDetail: Empty prompt provided to GoogleProvider."
             return
 
         gen_config = self._prepare_generation_config(request)
@@ -305,7 +359,13 @@ class GoogleProvider(BaseModelProvider):
                 stream=True
             )
             async for chunk in async_stream_response:
-                yield self._parse_gemini_response(chunk)
+                parsed_content = self._parse_gemini_response(chunk)
+                if "Content generation blocked" in parsed_content: # Heuristic
+                    yield f"ERROR: {parsed_content}"
+                    return # Stop streaming
+                yield parsed_content
         except Exception as e:
             logger.error(f"GoogleProvider: Error during async streaming Gemini API call: {e}", exc_info=True)
-            yield f"ERROR: {str(e)}"
+            error_message = str(e)
+            # (Similar logic for specific Google exceptions if applicable)
+            yield f"ERROR: APIErrorDetail: {error_message}"

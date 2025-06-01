@@ -7,7 +7,8 @@ from ..base import (
     ModelConfig,
     ModelRequest,
     ModelResponse,
-    ModelAPIError
+    ModelAPIError,
+    APIErrorDetail
 )
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ class LocalProvider(BaseModelProvider):
             time.sleep(delay)
 
         content = ""
-        error_message: Optional[str] = None
+        error_detail: Optional[APIErrorDetail] = None
         usage: Optional[Dict[str, int]] = {"input_tokens": len(request.prompt.split()), "output_tokens": 0} # Dummy usage
 
         if mode == "echo":
@@ -83,11 +84,20 @@ class LocalProvider(BaseModelProvider):
             usage["output_tokens"] = len(content.split())
 
         elif mode == "error":
-            error_message = self.config.provider_options.get("error_message", "Simulated error from LocalProvider.")
-            logger.info(f"LocalProvider ({self.config.model_id}): Simulating an error: {error_message}")
+            error_msg_str = self.config.provider_options.get("error_message", "Simulated error from LocalProvider.")
+            error_detail = APIErrorDetail(
+                message=error_msg_str,
+                type="simulated_error",
+                code=self.config.provider_options.get("error_code", "LOCAL_SIMULATED_ERROR")
+            )
+            logger.info(f"LocalProvider ({self.config.model_id}): Simulating an error: {error_detail.message}")
         
         else: # Should not happen due to validate_config, but as a fallback
-            error_message = f"LocalProvider: Unknown mode '{mode}'."
+            error_detail = APIErrorDetail(
+                message=f"LocalProvider: Unknown mode '{mode}'.",
+                type="configuration_error",
+                code="LOCAL_UNKNOWN_MODE"
+            )
 
         latency = time.time() - start_time
         
@@ -97,7 +107,7 @@ class LocalProvider(BaseModelProvider):
             provider=self.get_provider_name(),
             usage=usage,
             metadata={"mode": mode, "simulated_delay": delay},
-            error=error_message,
+            error=error_detail,
             latency=latency
         )
 
@@ -117,9 +127,8 @@ class LocalProvider(BaseModelProvider):
         """Synchronous streaming generation for LocalProvider."""
         response = self._process_request(request)
         if response.error:
-            # How to handle errors in streaming? Could raise, or yield an error token.
-            # For now, yielding the error message if one exists.
-            yield f"ERROR: {response.error}"
+            # Yielding the error message string for now, as stream expects strings.
+            yield f"ERROR: APIErrorDetail: {response.error.message}"
             return
 
         if response.content:
@@ -138,7 +147,7 @@ class LocalProvider(BaseModelProvider):
         # Simulate async streaming
         response = await self.agenerate(request) # Get the full response first (simulated async)
         if response.error:
-            yield f"ERROR: {response.error}"
+            yield f"ERROR: APIErrorDetail: {response.error.message}" # Yield error message string
             return
 
         if response.content:

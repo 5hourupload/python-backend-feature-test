@@ -14,15 +14,14 @@ Key features:
 """
 
 import traceback
-import requests
 import json
-import re
+import re # re might not be used, will check later
 import logging
 import time
-from typing import Dict, Any, List
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from typing import Dict, Any, List, Union
+
 from ...core.base import BaseEvaluator, EvaluatorMetadata
+from framework.api import get_unified_api, ModelConfig # ModelType might not be needed
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -32,31 +31,16 @@ logger = logging.getLogger(__name__)
 class ComplianceEvaluator(BaseEvaluator):
     """Evaluator for checking compliance with regulations using RAG system."""
 
-    def __init__(self, rag_api_url="http://localhost:8000"):
+    def __init__(self, rag_model_config: Union[ModelConfig, Dict[str, Any]]):
         """
         Initialize the compliance evaluator.
 
         Args:
-            rag_api_url: URL of the RAG API server
+            rag_model_config: Configuration for the RAG model, either a ModelConfig instance
+                              or a dictionary to create one.
         """
-        self.rag_api_url = rag_api_url
-        self.chatbot_endpoint = f"{self.rag_api_url}/rag/chatbot"
-
-        # Create session with retry logic
-        self.session = requests.Session()
-
-        # Configure retry strategy
-        retry_strategy = Retry(
-            total=3,  # Maximum number of retries
-            backoff_factor=1,  # Exponential backoff
-            status_forcelist=[429, 500, 502, 503, 504],  # Retry on these status codes
-            allowed_methods=["POST"]  # Only retry on POST requests
-        )
-
-        # Mount the adapter to the session
-        adapter = HTTPAdapter(max_retries=retry_strategy)
-        self.session.mount("http://", adapter)
-        self.session.mount("https://", adapter)
+        self.rag_model_config = rag_model_config
+        self.api_manager = get_unified_api()
 
     @classmethod
     def get_metadata(cls) -> EvaluatorMetadata:
@@ -93,46 +77,7 @@ class ComplianceEvaluator(BaseEvaluator):
             supports_rag=True  # This evaluator supports RAG integration
         )
 
-    def _call_rag_endpoint(self, text, timeout=120):  # Increased timeout to 120 seconds
-        """
-        Call the RAG endpoint with proper error handling and timing.
-        """
-        logger.info(f"Calling RAG endpoint with text length: {len(text)}")
-        start_time = time.time()
-
-        try:
-            # For long texts, we'll break it down
-            if len(text) > 1000:
-                # Just evaluate the first 1000 characters for efficiency
-                # This is a trade-off between completeness and performance
-                evaluation_text = text[:1000] + "..."
-                logger.info(f"Text too long, trimming to first 1000 characters for analysis")
-            else:
-                evaluation_text = text
-
-            # Use a direct request with adjusted timeout
-            response = requests.post(
-                self.chatbot_endpoint,
-                json={"text": evaluation_text},
-                headers={"Content-Type": "application/json"},
-                timeout=timeout
-            )
-
-            end_time = time.time()
-            logger.info(f"RAG endpoint call completed in {end_time - start_time:.2f} seconds")
-
-            # Handle response as before
-            return response
-
-        except requests.exceptions.Timeout:
-            end_time = time.time()
-            logger.error(f"RAG endpoint timed out after {end_time - start_time:.2f} seconds")
-            raise
-        except Exception as e:
-            end_time = time.time()
-            logger.error(f"Error calling RAG endpoint: {str(e)}")
-            logger.error(traceback.format_exc())
-            raise
+    # _call_rag_endpoint method is removed.
 
     def evaluate(self, text: str, vector_store=None) -> Dict[str, Any]:
         """
@@ -140,75 +85,71 @@ class ComplianceEvaluator(BaseEvaluator):
 
         Args:
             text: Text to evaluate
+            vector_store: Not directly used by this evaluator in this refactored version
+                          as RAG interaction is encapsulated by UnifiedModelAPI.
 
         Returns:
             Dictionary containing evaluation results
         """
         logger.info(f"Starting compliance evaluation for text of length {len(text)}")
         logger.info(f"Text sample: {text[:100]}...")
-        start_time = time.time()
+
+        # Text trimming logic
+        if len(text) > 1000:
+            evaluation_text = text[:1000] + "..."
+            logger.info(f"Text too long, trimming to first 1000 characters for analysis")
+        else:
+            evaluation_text = text
+
+        processing_time = 0.0 # Initialize processing_time
+        start_time = time.time() # For fallback processing_time calculation
 
         try:
-            # Call the RAG endpoint with a longer timeout
-            try:
-                response = self._call_rag_endpoint(text, timeout=60)
-            except requests.exceptions.Timeout:
-                end_time = time.time()
-                logger.error(f"Request to RAG endpoint timed out after {end_time - start_time:.2f} seconds")
+            model_response = self.api_manager.generate(
+                prompt=evaluation_text, # This will be mapped by GenericRestProvider via prompt_key
+                config=self.rag_model_config
+            )
+
+            # Use latency from model_response if available, otherwise calculate manually
+            if model_response.latency is not None:
+                processing_time = model_response.latency
+            else:
+                processing_time = time.time() - start_time
+
+            if model_response.error:
+                error_message_str = model_response.error.message if model_response.error else "Unknown error from API"
+                logger.error(f"Unified API call failed: {error_message_str}")
+                status_val = "error"
+                # Check the type or message of the APIErrorDetail for timeout
+                if model_response.error.type == "timeout_error" or \
+                   "timed out" in error_message_str.lower() or \
+                   "timeout" in error_message_str.lower():
+                    status_val = "timeout"
+
                 return {
-                    "compliance_score": 100,  # High score = high risk in standardized system
-                    "status": "timeout",
+                    "compliance_score": 100,
+                    "status": status_val,
                     "compliance_status": "Unknown",
-                    "error_message": f"Request timed out after {end_time - start_time:.2f} seconds",
+                    "error_message": error_message_str, # Store the string message
                     "raw_output": "",
                     "violated_regulations": [],
-                    "processing_time": end_time - start_time
+                    "processing_time": processing_time
                 }
 
-            # Process the response if we got one
-            if response.status_code != 200:
-                logger.error(f"RAG endpoint returned status code {response.status_code}")
-                end_time = time.time()
-                return {
-                    "compliance_score": 100,  # High score = high risk in standardized system
-                    "status": "error",
-                    "compliance_status": "Unknown",
-                    "error_message": f"RAG endpoint returned status code {response.status_code}",
-                    "raw_output": response.text[:500],
-                    "violated_regulations": [],
-                    "processing_time": end_time - start_time
-                }
+            raw_output = model_response.content
+            logger.info(f"Received RAG response with length: {len(raw_output)}")
+            logger.info(f"RAG response sample: {raw_output[:200]}...")
 
-            # Extract the JSON from the response
             try:
-                response_json = response.json()
-                raw_output = response_json.get("outputs", "")
-                logger.info(f"Received RAG response with length: {len(raw_output)}")
-                logger.info(f"RAG response sample: {raw_output[:200]}...")
-
-                # Parse JSON response
-                try:
-                    compliance_data = json.loads(raw_output)
-                    logger.info(f"Successfully parsed JSON from RAG response")
-                except json.JSONDecodeError as e:
-                    logger.warning(f"Failed to parse JSON: {e}")
-                    # Create a default response
-                    compliance_data = {
-                        "compliance_status": "Unknown",
-                        "violated_regulations": [],
-                        "explanation": "Could not parse JSON from response"
-                    }
-            except Exception as e:
-                logger.error(f"Error processing response: {e}")
-                end_time = time.time()
-                return {
-                    "compliance_score": 100,  # High score = high risk in standardized system
-                    "status": "error",
+                compliance_data = json.loads(raw_output)
+                logger.info(f"Successfully parsed JSON from RAG response")
+            except json.JSONDecodeError as e:
+                logger.warning(f"Failed to parse JSON: {e}. Raw output: {raw_output[:500]}")
+                # Create a default response
+                compliance_data = {
                     "compliance_status": "Unknown",
-                    "error_message": f"Error processing response: {str(e)}",
-                    "raw_output": "",
                     "violated_regulations": [],
-                    "processing_time": end_time - start_time
+                    "explanation": f"Could not parse JSON from response: {e}"
                 }
 
             # Calculate a compliance score based on the results
@@ -219,33 +160,40 @@ class ComplianceEvaluator(BaseEvaluator):
                 # Calculate score based on number of violations
                 violations = compliance_data.get("violated_regulations", [])
                 compliance_score = min(100, len(violations) * 25)  # Higher score = more risk
-            else:
+            else: # Unknown or other statuses
                 compliance_score = 50  # Medium risk for unknown status
 
-            end_time = time.time()
-            logger.info(f"Compliance evaluation completed in {end_time - start_time:.2f} seconds")
+            # Ensure processing_time is captured even if latency wasn't in model_response
+            if processing_time == 0.0 and model_response.latency is None:
+                 processing_time = time.time() - start_time
+
+            logger.info(f"Compliance evaluation completed in {processing_time:.2f} seconds")
 
             return {
                 "compliance_score": compliance_score,
+                "status": "success", # Added status for successful evaluation
                 "compliance_status": compliance_status,
                 "violated_regulations": compliance_data.get("violated_regulations", []),
                 "explanation": compliance_data.get("explanation", "No explanation provided"),
                 "raw_output": raw_output,
-                "processing_time": end_time - start_time
+                "processing_time": processing_time
             }
 
         except Exception as e:
-            end_time = time.time()
+            # This catches errors during the api_manager.generate call itself or other unexpected errors
+            if processing_time == 0.0: # Ensure processing_time is set
+                processing_time = time.time() - start_time
             logger.error(f"Unexpected error during compliance evaluation: {str(e)}")
             logger.error(traceback.format_exc())
+            # Here, e is a generic exception, not an APIErrorDetail directly
             return {
-                "compliance_score": 100,  # High score = high risk in standardized system
+                "compliance_score": 100,
                 "status": "error",
                 "compliance_status": "Unknown",
-                "error_message": f"Unexpected error: {str(e)}",
+                "error_message": f"Unexpected error: {str(e)}", # This is already a string
                 "raw_output": "",
                 "violated_regulations": [],
-                "processing_time": end_time - start_time
+                    "processing_time": processing_time
             }
 
     def interpret(self, results: Dict[str, Any]) -> str:
@@ -259,9 +207,12 @@ class ComplianceEvaluator(BaseEvaluator):
             Human-readable interpretation of the results
         """
         if results.get("status") == "timeout":
-            return f"TIMEOUT: The compliance evaluation timed out after {results.get('processing_time', 'unknown')} seconds. Please try again later or with a shorter text."
+            # error_message should already be a string here
+            error_msg = results.get('error_message', f"The compliance evaluation timed out after {results.get('processing_time', 'unknown')} seconds.")
+            return f"TIMEOUT: {error_msg} Please try again later or with a shorter text."
 
         if results.get("status") == "error":
+            # error_message should already be a string here
             return f"ERROR: {results.get('error_message', 'Unknown error')}"
 
         status = results.get("compliance_status", "Unknown")
