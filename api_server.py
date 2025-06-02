@@ -76,7 +76,7 @@ from framework.utils.container_utils import (
 from framework.utils.gpu_manager import GPUManager
 from framework.utils.gpu_diagnostics import get_gpu_info, print_gpu_summary
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, APIRouter, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -929,7 +929,7 @@ async def view_document(doc_id: MilvusDocumentID, collection_name: Optional[str]
         # Metadata is often a JSON string in a field named "metadata".
         # For ComplyAI_Direct, text is in 'metadata' (which is a string, not dict)
         # For ComplyAI_New, text is in 'page_content', metadata in 'metadata' (dict)
-
+        
         output_fields_list = ["*"] # Start with all fields
         # Ensure pk_field is explicitly requested if not already part of "*" in some Milvus versions/setups
         if pk_field not in output_fields_list:
@@ -943,7 +943,7 @@ async def view_document(doc_id: MilvusDocumentID, collection_name: Optional[str]
             raise HTTPException(status_code=404, detail=f"Document with id '{doc_id}' not found in collection '{collection_name}'")
 
         doc_data = results[0]
-
+        
         # Extract page_content and metadata based on collection type
         page_content = ""
         metadata_dict = {}
@@ -986,7 +986,7 @@ async def view_document(doc_id: MilvusDocumentID, collection_name: Optional[str]
             for k, v in doc_data.items():
                 if k not in [pk_field, "vector", "text", "page_content", "metadata"]:
                     metadata_dict[k] = v
-
+        
         # Ensure 'id' in the response is the actual document ID queried for
         response_doc_id = doc_data.get(pk_field)
         if response_doc_id is None:
@@ -1068,7 +1068,7 @@ async def delete_document(doc_id: MilvusDocumentID, collection_name: Optional[st
         logger.info(f"Attempting deletion with expression: '{expr}' on collection '{collection_name}'")
         delete_result = milvus_collection.delete(expr)
         logger.info(f"Deletion result: Primary Keys deleted: {delete_result.primary_keys}, Count: {delete_result.delete_count}")
-
+        
         # Milvus might require a flush for changes to be persisted immediately
         # and reflected in subsequent queries or counts.
         # utility.flush([collection_name]) # Consider if immediate flush is needed vs eventual consistency
@@ -1148,7 +1148,7 @@ async def get_milvus_collection_stats(collection_name: str):
         consistency_level_str = str(consistency_level_val)
         if hasattr(consistency_level_val, 'name'): # For enums
             consistency_level_str = consistency_level_val.name
-
+        
         # Fields
         fields_details = []
         for field in schema.fields:
@@ -1169,13 +1169,13 @@ async def get_milvus_collection_stats(collection_name: str):
                 "index_name": index.name, # Available in newer PyMilvus versions
                 "index_params": index.params # dict of params
             })
-
+            
         # Aliases
         aliases = utility.list_aliases(collection_name=collection_name, using="default")
 
         # Partitions
         partition_names = [p.name for p in milvus_collection.partitions]
-
+        
         # Loaded state (Milvus 2.3+) - use try-except for compatibility
         loaded_state_str = None
         try:
@@ -1320,7 +1320,7 @@ async def list_documents_in_collection(
                          # A better fallback might be to try and find *any* indexed scalar field.
 
         logger.info(f"Querying '{collection_name}' with expr='{expr}', limit={limit}, offset={offset}, output_fields={output_fields}")
-
+        
         # Milvus query expects expr to be non-empty if limit/offset are used without partition_names
         # However, some versions might allow iterating all if expr is simple like "pk >= 0"
         # If expr="" was intended, Milvus often defaults to error or requires specific iteration methods not used here.
@@ -1340,7 +1340,7 @@ async def list_documents_in_collection(
             brief = item.get(brief_info_field_name, "")
             if isinstance(brief, str) and len(brief) > 100:
                 brief = brief[:100] + "..."
-
+            
             documents_info.append(MilvusDocumentInfo(
                 id=doc_id_val,
                 brief_info=brief,
