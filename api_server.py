@@ -1716,6 +1716,159 @@ async def get_available_prompt_files():
         }
 
 
+# New Provider and Model Configuration Endpoints as per new requirements
+
+class ProviderInfo(BaseModel):
+    provider_type: str  # Matches the key in Registry, e.g., "openai_chat"
+    name: str  # User-friendly name, e.g., "OpenAI Chat"
+
+
+class ProviderSchema(BaseModel):
+    provider_type: str
+    schema_definition: Dict[str, Any]  # JSON Schema representation
+
+
+class ModelConfigValidateRequest(BaseModel):
+    provider_type: str
+    configuration: Dict[str, Any]
+
+
+class ModelConfigValidateResponse(BaseModel):
+    is_valid: bool
+    errors: Optional[List[str]] = None
+    message: Optional[str] = None
+
+
+@app.get("/api/providers", response_model=List[ProviderInfo])
+async def list_providers_new():  # Renamed to avoid conflict if old one was somehow cached by name
+    """
+    List available provider types.
+    This adapts by using the existing Registry for LLM interfaces,
+    treating each registered LLM interface as a provider type.
+    """
+    try:
+        llm_interface_ids = Registry.list_llms()
+        provider_infos = []
+        for interface_id in llm_interface_ids:
+            try:
+                llm_class = Registry._llm_interfaces.get(interface_id)
+                display_name = interface_id  # Default to ID
+                if llm_class and hasattr(llm_class, 'get_name') and callable(llm_class.get_name):
+                    display_name = llm_class.get_name()
+                provider_infos.append(ProviderInfo(provider_type=interface_id, name=display_name))
+            except Exception as e:
+                logger.warning(f"Could not retrieve details for LLM interface {interface_id}: {e}. Using ID as name.")
+                provider_infos.append(ProviderInfo(provider_type=interface_id, name=interface_id))
+
+        return provider_infos
+    except Exception as e:
+        logger.error(f"Error listing providers: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to retrieve provider list.")
+
+
+@app.get("/api/providers/{provider_type}/schema", response_model=ProviderSchema)
+async def get_provider_schema_new(provider_type: str):  # Renamed
+    """
+    Get the configuration schema for a specific provider type.
+    This adapts by using the get_configuration_schema() method from the LLM interface in the Registry.
+    """
+    try:
+        llm_class = Registry._llm_interfaces.get(provider_type)
+        if not llm_class:
+            raise HTTPException(status_code=404, detail=f"Provider type '{provider_type}' not found in Registry.")
+
+        if not hasattr(llm_class, 'get_configuration_schema') or not callable(llm_class.get_configuration_schema):
+            logger.error(
+                f"Provider type '{provider_type}' (class {llm_class.__name__}) does not have a callable get_configuration_schema method.")
+            raise HTTPException(status_code=501,
+                                detail=f"Provider type '{provider_type}' does not support schema retrieval.")
+
+        schema_definition = llm_class.get_configuration_schema()
+        return ProviderSchema(provider_type=provider_type, schema_definition=schema_definition)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting schema for provider {provider_type}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve schema for provider '{provider_type}'.")
+
+
+@app.post("/api/model-configs/validate", response_model=ModelConfigValidateResponse)
+async def validate_model_configuration_new(request: ModelConfigValidateRequest):  # Renamed
+    """
+    Validate a given model configuration against a provider's schema.
+    This performs basic validation based on 'required' fields and 'type' information
+    if present in the schema from get_configuration_schema().
+    """
+    try:
+        provider_type = request.provider_type
+        configuration = request.configuration
+
+        llm_class = Registry._llm_interfaces.get(provider_type)
+        if not llm_class:
+            raise HTTPException(status_code=404, detail=f"Provider type '{provider_type}' not found in Registry.")
+
+        if not hasattr(llm_class, 'get_configuration_schema') or not callable(llm_class.get_configuration_schema):
+            logger.error(
+                f"Provider type '{provider_type}' (class {llm_class.__name__}) does not support schema retrieval for validation.")
+            raise HTTPException(status_code=501,
+                                detail=f"Provider type '{provider_type}' does not support configuration validation via schema.")
+
+        schema = llm_class.get_configuration_schema()
+        validation_errors = []
+
+        # 1. Check for required fields
+        # Assuming schema['required'] is a list of required field names, like in JSON Schema
+        if "required" in schema and isinstance(schema["required"], list):
+            for required_field in schema["required"]:
+                if required_field not in configuration:
+                    validation_errors.append(f"Missing required field: '{required_field}'.")
+
+        # 2. Check field types if 'properties' and type info are available
+        # Assuming schema['properties'] is a dict where keys are field names and values are property details (another dict with 'type')
+        if "properties" in schema and isinstance(schema["properties"], dict):
+            for field_name, field_props in schema["properties"].items():
+                if field_name in configuration and isinstance(field_props, dict):
+                    expected_type_str = field_props.get("type")
+                    actual_value = configuration[field_name]
+
+                    if expected_type_str:
+                        type_mapping = {
+                            "string": str, "str": str,
+                            "number": (int, float), "num": (int, float),
+                            "integer": int, "int": int,
+                            "boolean": bool, "bool": bool,
+                            "array": list,
+                            "object": dict
+                        }
+                        expected_type = type_mapping.get(expected_type_str.lower())
+
+                        if expected_type and not isinstance(actual_value, expected_type):
+                            # Special case for boolean: "true"/"false" strings are common in configs
+                            if expected_type is bool and isinstance(actual_value, str) and actual_value.lower() in [
+                                "true", "false"]:
+                                pass  # Allow string "true"/"false" for booleans
+                            else:
+                                validation_errors.append(
+                                    f"Field '{field_name}' has incorrect type. Expected {expected_type_str}, got {type(actual_value).__name__}.")
+
+        if validation_errors:
+            return ModelConfigValidateResponse(is_valid=False, errors=validation_errors,
+                                               message="Configuration is invalid.")
+        else:
+            # If framework.api.ModelConfig and its validate() method were available,
+            # this is where it would ideally be called.
+            # For now, basic schema check is considered sufficient as per issue direction.
+            logger.info(f"Configuration for provider {provider_type} validated successfully with basic schema checks.")
+            return ModelConfigValidateResponse(is_valid=True,
+                                               message="Configuration is valid based on basic schema checks.")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error validating model configuration for provider {request.provider_type}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to validate model configuration.")
+
+
 @app.post("/api/test/batch")
 async def run_batch_test(request: dict):
     """Run tests on multiple models with better error handling."""
