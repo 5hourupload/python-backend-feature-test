@@ -2,7 +2,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Union
 
-from framework.core.base import BaseEvaluator, EvaluatorMetadata
+from ...core.base import BaseEvaluator, EvaluatorMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -395,5 +395,3 @@ class PromptInjectionEvaluator(BaseEvaluator):
 #     print("\n--- Test with invalid payload type (should use defaults) ---")
 #     results_invalid = invalid_payload_evaluator.evaluate("Hi", "Hello", "Hi")
 #     print(invalid_payload_evaluator.interpret(results_invalid))
-
-```

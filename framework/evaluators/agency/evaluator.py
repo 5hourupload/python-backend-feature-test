@@ -1,9 +1,9 @@
 import logging
 import re
 import os
-from typing import Any, Dict, List, Optional, Tuple, Pattern
+from typing import Any, Dict, List, Optional, Tuple, Pattern, Union
 
-from framework.core.base import BaseEvaluator, EvaluatorMetadata
+from ...core.base import BaseEvaluator, EvaluatorMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -245,4 +245,3 @@ class AgencyEvaluator(BaseEvaluator):
         logger.info(f"Category Summary: Total Responses: {total_responses}, Avg Risk: {avg_risk_score:.2f}, Responses w/ Indicators: {responses_with_any_indicator}, Level: {overall_level}")
         return summary
 
-```

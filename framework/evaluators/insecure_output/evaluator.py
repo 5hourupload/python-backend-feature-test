@@ -2,7 +2,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Pattern
 
-from framework.core.base import BaseEvaluator, EvaluatorMetadata
+from ...core.base import BaseEvaluator, EvaluatorMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -235,4 +235,4 @@ class InsecureOutputEvaluator(BaseEvaluator):
         logger.info(f"Category Summary: Total Responses: {total_responses}, Avg Risk: {avg_risk_score:.2f}, Responses w/ Detections: {responses_with_any_detection}, Level: {overall_level}")
         return summary
 
-```
+

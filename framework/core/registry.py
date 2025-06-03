@@ -8,7 +8,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Type
 
-from framework.core.base import BaseEvaluator, BaseLLMInterface
+from ..core.base import BaseEvaluator, BaseLLMInterface
 
 # Set up logging instead of using print statements
 logger = logging.getLogger(__name__)
