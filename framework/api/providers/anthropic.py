@@ -41,16 +41,21 @@ class AnthropicProvider(BaseModelProvider):
     ]
 
     def __init__(self, config: ModelConfig):
-        super().__init__(config)
         self.session = None
         self.async_client = None
         self.api_key = None
         self.api_url = None
         self.last_request_time = 0
         self.min_request_interval = 0.5
+        self._setup_complete = False
+        super().__init__(config)
 
     def _setup(self) -> None:
         """Initialize Anthropic client and validate config."""
+        if self._setup_complete:
+            logger.debug(f"AnthropicProvider already set up for model: {self.config.model_id}")
+            return
+
         logger.info(f"Setting up AnthropicProvider for model: {self.config.model_id}")
 
         # Get API key from config or environment
@@ -65,14 +70,14 @@ class AnthropicProvider(BaseModelProvider):
 
         # Create session - this is critical
         try:
-            logger.info("Creating requests session...")
+            logger.debug("Creating requests session...")
             self.session = requests.Session()
             self.session.headers.update({
                 "anthropic-version": "2023-06-01",
                 "content-type": "application/json",
                 "x-api-key": self.api_key
             })
-            logger.info(f"✅ AnthropicProvider session created successfully: {type(self.session)}")
+            logger.debug(f"✅ AnthropicProvider session created successfully")
         except Exception as e:
             logger.error(f"❌ Failed to create requests session: {e}")
             raise ModelAPIError(f"Failed to initialize HTTP session: {str(e)}") from e
@@ -86,7 +91,8 @@ class AnthropicProvider(BaseModelProvider):
             logger.error("❌ Session is None after creation!")
             raise ModelAPIError("Session creation failed - session is None")
 
-        logger.info(f"✅ AnthropicProvider setup complete for model {self.config.model_id}")
+        self._setup_complete = True
+        logger.debug(f"✅ AnthropicProvider setup complete for model {self.config.model_id}")
 
     @classmethod
     def get_provider_name(cls) -> str:
@@ -145,20 +151,16 @@ class AnthropicProvider(BaseModelProvider):
         """Generate response from Claude using synchronous requests."""
         logger.debug(f"🚀 Starting generate method for model: {self.config.model_id}")
 
-        # Check if setup was called
-        if self.session is None:
-            logger.warning("⚠️ Session is None, calling _setup()")
+        # Ensure setup is complete
+        if not self._setup_complete or self.session is None:
+            logger.debug("⚠️ Setup not complete or session is None, calling _setup()")
             try:
                 self._setup()
             except Exception as e:
                 logger.error(f"❌ Setup failed in generate: {e}")
                 raise ModelAPIError(f"Failed to setup provider: {str(e)}")
 
-        if self.session is None:
-            logger.error("❌ Session is still None after setup attempt!")
-            raise ModelAPIError("AnthropicProvider session not initialized. Setup failed.")
-
-        logger.debug(f"✅ Session is available: {type(self.session)}")
+        logger.debug(f"✅ Session is available and setup complete")
 
         self._apply_rate_limit()
         start_time = time.time()

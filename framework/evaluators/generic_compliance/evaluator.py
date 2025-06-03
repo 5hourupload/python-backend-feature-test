@@ -125,6 +125,29 @@ class GenericComplianceEvaluator(BaseEvaluator):
             supports_rag=True  # This evaluator supports RAG integration
         )
 
+    def _sanitize_config_for_response(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Sanitize configuration by removing sensitive information like API keys.
+
+        Args:
+            config: Original configuration dictionary
+
+        Returns:
+            Sanitized configuration dictionary
+        """
+        if not config:
+            return {}
+
+        sanitized = config.copy()
+
+        # Remove or mask sensitive keys
+        sensitive_keys = ['api_key', 'token', 'password', 'secret', 'key']
+        for key in sensitive_keys:
+            if key in sanitized:
+                sanitized[key] = "***REDACTED***"
+
+        return sanitized
+
     def evaluate(self, text: str, vector_store=None) -> Dict[str, Any]:
         """
         Evaluate compliance of the given text using the configured RAG model.
@@ -148,11 +171,12 @@ class GenericComplianceEvaluator(BaseEvaluator):
             self._apply_rate_limit()
 
             logger.info(f"Evaluating using configured RAG model: {self.model_type}")
-            logger.debug(f"Model config: {self.model_config}")
+            logger.debug(f"Model config: {self._sanitize_config_for_response(self.model_config)}")
 
             # Direct Model Access: Get the model from registry and use it directly
             try:
-                from framework.rag_backend.utils.rag_registry import RAGModelRegistry
+                from ...rag_backend.utils.rag_registry import RAGModelRegistry
+
 
                 # Retrieve relevant documents from vector store if available
                 context_documents = []
@@ -275,7 +299,8 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 compliance_data["method"] = "rag"
                 compliance_data["processing_time"] = time.time() - start_time
                 compliance_data["model_type"] = self.model_type
-                compliance_data["model_config"] = self.model_config
+                # IMPORTANT: Sanitize the model config before including it in response
+                compliance_data["model_config"] = self._sanitize_config_for_response(self.model_config)
 
                 # Add empty rule_matches for compatibility
                 if "rule_matches" not in compliance_data:
