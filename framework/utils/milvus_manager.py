@@ -1,146 +1,112 @@
-# framework/utils/milvus_manager.py
+# framework/utils/milvus_manager.py - Updated connection logic
+
 import os
-import time
 import logging
 from typing import Optional, Dict, Any
-from pymilvus import connections, utility, Collection, FieldSchema, CollectionSchema, DataType
-from framework.utils.container_utils import get_service_host
+from pymilvus import connections, utility, Collection
+from pymilvus.exceptions import MilvusException
 
 logger = logging.getLogger(__name__)
 
 
 class MilvusConnectionManager:
-    """Milvus connection manager with robust error handling and retry logic."""
+    """Enhanced Milvus connection manager with local development priority."""
 
     def __init__(self):
-        self.connection_alias = "default"
-        self.host = None
-        self.port = None
-        self.is_connected = False
-        self.max_retries = 5
-        self.retry_delay = 2.0
+        self.host: Optional[str] = None
+        self.port: Optional[str] = None
+        self.is_connected: bool = False
+        self.connection_alias: str = "default"
 
-    def connect(self, max_retries: int = 5, retry_delay: float = 2.0) -> bool:
+    def connect(self, max_retries: int = 3, retry_delay: float = 2.0) -> bool:
         """
-        Establish connection to Milvus with retry logic.
+        Connect to Milvus with local development priority.
 
         Args:
             max_retries: Maximum number of connection attempts
-            retry_delay: Delay between retry attempts in seconds
+            retry_delay: Delay between retry attempts
 
         Returns:
             bool: True if connection successful, False otherwise
         """
-        self.max_retries = max_retries
-        self.retry_delay = retry_delay
+        # Connection priority order for local development
+        connection_attempts = [
+            # 1. Local development (highest priority)
+            {"host": "localhost", "port": "19530", "description": "Local Milvus"},
+            {"host": "127.0.0.1", "port": "19530", "description": "Local Milvus (IP)"},
 
-        # Determine connection parameters
-        self.host = get_service_host("milvus", "localhost")
-        self.port = os.environ.get("MILVUS_PORT", "19530")
+            # 2. Environment variables (if explicitly set)
+            {
+                "host": os.environ.get("MILVUS_HOST", "localhost"),
+                "port": os.environ.get("MILVUS_PORT", "19530"),
+                "description": "Environment configured"
+            },
 
-        logger.info(f"Attempting to connect to Milvus at {self.host}:{self.port}")
+            # 3. Docker compose service name (lowest priority)
+            {"host": "milvus", "port": "19530", "description": "Docker Compose service"},
+        ]
 
-        for attempt in range(max_retries):
-            try:
-                # Check if connection already exists
-                if self.connection_alias in connections.list_connections():
-                    logger.info(f"Connection '{self.connection_alias}' already exists, testing it...")
-                    if self._test_connection():
-                        self.is_connected = True
-                        logger.info("✅ Existing Milvus connection is working")
-                        return True
-                    else:
-                        # Disconnect and reconnect
-                        logger.warning("Existing connection is not working, reconnecting...")
+        # Remove duplicates while preserving order
+        seen = set()
+        unique_attempts = []
+        for attempt in connection_attempts:
+            key = (attempt["host"], attempt["port"])
+            if key not in seen:
+                seen.add(key)
+                unique_attempts.append(attempt)
+
+        logger.info("Attempting Milvus connection with local development priority...")
+
+        for attempt_num in range(max_retries):
+            for config in unique_attempts:
+                host = config["host"]
+                port = config["port"]
+                description = config["description"]
+
+                try:
+                    logger.info(f"Attempt {attempt_num + 1}/{max_retries}: Trying {description} at {host}:{port}")
+
+                    # Check if already connected to avoid multiple connections
+                    if self.connection_alias in connections.list_connections():
+                        logger.info(f"Disconnecting existing connection: {self.connection_alias}")
                         connections.disconnect(self.connection_alias)
 
-                # Create new connection
-                logger.info(f"Creating new Milvus connection (attempt {attempt + 1}/{max_retries})")
-                connections.connect(
-                    alias=self.connection_alias,
-                    host=self.host,
-                    port=self.port,
-                    timeout=10  # 10 second timeout
-                )
+                    # Attempt connection
+                    connections.connect(
+                        alias=self.connection_alias,
+                        host=host,
+                        port=port,
+                        timeout=5.0  # Short timeout for quick failure
+                    )
 
-                # Test the connection
-                if self._test_connection():
+                    # Test the connection
+                    collections = utility.list_collections(using=self.connection_alias)
+
+                    # If we get here, connection is successful
+                    self.host = host
+                    self.port = port
                     self.is_connected = True
-                    logger.info(f"✅ Successfully connected to Milvus at {self.host}:{self.port}")
+
+                    logger.info(f"✅ Successfully connected to Milvus at {host}:{port} ({description})")
+                    logger.info(f"Found {len(collections)} existing collections")
+
                     return True
-                else:
-                    raise Exception("Connection test failed")
 
-            except Exception as e:
-                logger.error(f"❌ Connection attempt {attempt + 1} failed: {e}")
-                if attempt < max_retries - 1:
-                    logger.info(f"Retrying in {retry_delay} seconds...")
-                    time.sleep(retry_delay)
-                    retry_delay *= 1.5  # Exponential backoff
-                else:
-                    logger.error(f"❌ Failed to connect to Milvus after {max_retries} attempts")
+                except Exception as e:
+                    logger.debug(f"Failed to connect to {host}:{port} ({description}): {e}")
+                    # Continue to next attempt
+                    continue
 
+            if attempt_num < max_retries - 1:
+                logger.info(f"All connection attempts failed. Retrying in {retry_delay} seconds...")
+                import time
+                time.sleep(retry_delay)
+
+        logger.error("❌ Failed to connect to Milvus after all attempts")
         self.is_connected = False
         return False
 
-    def _test_connection(self) -> bool:
-        """Test if the Milvus connection is working."""
-        try:
-            # Try to list collections as a connection test
-            collections = utility.list_collections(using=self.connection_alias, timeout=5)
-            logger.debug(f"Connection test successful. Found {len(collections)} collections")
-            return True
-        except Exception as e:
-            logger.error(f"Connection test failed: {e}")
-            return False
-
-    def get_connection_info(self) -> Dict[str, Any]:
-        """Get connection information and status."""
-        return {
-            "host": self.host,
-            "port": self.port,
-            "alias": self.connection_alias,
-            "is_connected": self.is_connected,
-            "available_connections": connections.list_connections()
-        }
-
-    def ensure_collection_exists(self, collection_name: str, schema: CollectionSchema) -> bool:
-        """
-        Ensure a collection exists, creating it if necessary.
-
-        Args:
-            collection_name: Name of the collection
-            schema: Collection schema
-
-        Returns:
-            bool: True if collection exists or was created successfully
-        """
-        if not self.is_connected:
-            logger.error("Cannot create collection - Milvus not connected")
-            return False
-
-        try:
-            if utility.has_collection(collection_name, using=self.connection_alias):
-                logger.info(f"Collection '{collection_name}' already exists")
-                return True
-
-            # Create collection
-            logger.info(f"Creating collection '{collection_name}'")
-            collection = Collection(
-                name=collection_name,
-                schema=schema,
-                using=self.connection_alias,
-                shards_num=2
-            )
-
-            logger.info(f"✅ Collection '{collection_name}' created successfully")
-            return True
-
-        except Exception as e:
-            logger.error(f"❌ Failed to create collection '{collection_name}': {e}")
-            return False
-
-    def disconnect(self):
+    def disconnect(self) -> None:
         """Disconnect from Milvus."""
         try:
             if self.connection_alias in connections.list_connections():
@@ -150,6 +116,52 @@ class MilvusConnectionManager:
         except Exception as e:
             logger.error(f"Error disconnecting from Milvus: {e}")
 
+    def get_connection_info(self) -> Dict[str, Any]:
+        """Get current connection information with only serializable data."""
+        active_connections = connections.list_connections()
+        return {
+            "host": self.host,
+            "port": self.port,
+            "is_connected": self.is_connected,
+            "connection_alias": self.connection_alias,
+            "active_connections_count": len(active_connections),
+            "active_connection_names": active_connections  # Just the connection names, not the objects
+        }
 
-# Global connection manager instance
+    def ensure_collection_exists(self, collection_name: str, schema=None) -> bool:
+        """
+        Ensure a collection exists, creating it if necessary.
+
+        Args:
+            collection_name: Name of the collection
+            schema: Collection schema (required for creation)
+
+        Returns:
+            bool: True if collection exists or was created successfully
+        """
+        try:
+            if utility.has_collection(collection_name, using=self.connection_alias):
+                logger.info(f"Collection '{collection_name}' already exists")
+                return True
+
+            if schema is None:
+                logger.error(f"Cannot create collection '{collection_name}' - no schema provided")
+                return False
+
+            # Create collection
+            collection = Collection(
+                name=collection_name,
+                schema=schema,
+                using=self.connection_alias
+            )
+
+            logger.info(f"Created collection '{collection_name}'")
+            return True
+
+        except Exception as e:
+            logger.error(f"Error ensuring collection '{collection_name}' exists: {e}")
+            return False
+
+
+# Global instance
 milvus_manager = MilvusConnectionManager()

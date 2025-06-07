@@ -6,11 +6,7 @@ from typing import Any, List, Dict, Optional
 from typing_extensions import Self  # For Python < 3.11 compatibility
 
 # Import ModelConfig for type hinting
-try:
-    from framework.api.base import ModelConfig
-except ImportError:
-    # Fallback for circular import issues
-    ModelConfig = Any
+from framework.api.base import ModelConfig
 
 
 class EvaluatorCapability(Enum):
@@ -219,7 +215,7 @@ class BaseEvaluator(ABC):
 
 
 class BaseLLMInterface(ABC):
-    """Base interface for LLM interactions."""
+    """Base interface for LLM interactions - DEPRECATED. Use unified API directly."""
 
     @abstractmethod
     def generate_response(self, prompt: str, **kwargs) -> str:

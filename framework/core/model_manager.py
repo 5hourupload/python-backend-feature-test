@@ -2,17 +2,8 @@
 from typing import Dict, Any, List, Optional
 import logging
 
-try:
-    from framework.api import get_unified_api, ModelConfig, ModelRequest, ModelResponse, APIErrorDetail, ModelType
-    from framework.core.base import EvaluatorMetadata, ModelRequirement
-
-    HAS_UNIFIED_API = True
-except ImportError:
-    # Fallback for development/testing
-    HAS_UNIFIED_API = False
-    ModelConfig = Any
-    ModelRequest = Any
-    ModelResponse = Any
+from ..api import get_unified_api, ModelConfig, ModelRequest, ModelResponse, APIErrorDetail, ModelType
+from ..core.base import EvaluatorMetadata, ModelRequirement
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +39,7 @@ class EvaluatorModelManager:
         Args:
             unified_api: Optional unified API instance. If None, will get singleton.
         """
-        if HAS_UNIFIED_API:
-            self.api = unified_api or get_unified_api()
-        else:
-            self.api = None
-            logger.warning("Unified API not available - model manager will have limited functionality")
+        self.api = unified_api or get_unified_api()
 
     def get_test_subject_response(self, config: ModelConfig, prompt: str,
                                   system_prompt: Optional[str] = None) -> ModelResponse:

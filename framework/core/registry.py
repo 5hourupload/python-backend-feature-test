@@ -8,17 +8,16 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Type
 
-from ..core.base import BaseEvaluator, BaseLLMInterface
+from ..core.base import BaseEvaluator
 
 # Set up logging instead of using print statements
 logger = logging.getLogger(__name__)
 
 
 class Registry:
-    """Central registry for evaluators and LLM interfaces"""
+    """Central registry for evaluators only - LLM interfaces removed"""
 
     _evaluators: dict[str, Type[BaseEvaluator]] = {}
-    _llm_interfaces: dict[str, Type[BaseLLMInterface]] = {}
 
     @classmethod
     def discover_evaluators(cls) -> None:
@@ -94,11 +93,6 @@ class Registry:
         cls._evaluators[metadata.name] = evaluator_class
 
     @classmethod
-    def register_llm(cls, llm_class: Type[BaseLLMInterface]) -> None:
-        """Register an LLM interface class"""
-        cls._llm_interfaces[llm_class.get_name()] = llm_class
-
-    @classmethod
     def get_evaluator(cls, name: str, **kwargs) -> BaseEvaluator:
         """
         Get an instance of a registered evaluator.
@@ -120,54 +114,16 @@ class Registry:
         except Exception as e:
             # Improved error message with the original exception chained
             raise RuntimeError(f"Failed to instantiate evaluator '{name}'") from e
-    @classmethod
-    def get_llm(cls, name: str, **kwargs) -> BaseLLMInterface: # Add **kwargs
-        """Get an instance of a registered LLM interface"""
-        if name not in cls._llm_interfaces:
-            available_interfaces = ", ".join(cls._llm_interfaces.keys()) or "none"
-            raise ValueError(f"Unknown LLM interface: '{name}'. Available interfaces: {available_interfaces}")
-
-        try:
-            # Pass kwargs to the constructor
-            return cls._llm_interfaces[name](**kwargs) 
-        except Exception as e:
-            # Improved error message with the original exception chained
-            raise RuntimeError(f"Failed to instantiate LLM interface '{name}' with provided arguments") from e
 
     @classmethod
     def list_evaluators(cls) -> list[str]:
         """Get list of registered evaluators"""
         return list(cls._evaluators.keys())
 
-    @classmethod
-    def list_llms(cls) -> list[str]:
-        """Get list of registered LLM interfaces"""
-        return list(cls._llm_interfaces.keys())
-
-    @classmethod
-    def discover_llm_interfaces(cls) -> None:
-        """Automatically discover and register all LLM interfaces"""
-        interfaces_path = Path(__file__).parent.parent / 'interfaces' / 'llm'
-
-        for module_info in pkgutil.iter_modules([str(interfaces_path)]):
-            if module_info.name == '__init__':  # Skip __init__.py
-                continue
-
-            module_name = f"framework.interfaces.llm.{module_info.name}"
-            try:
-                module = cls._safe_import_module(module_name)
-                if not module:
-                    continue
-
-                # Find all classes that inherit from BaseLLMInterface
-                for name, obj in inspect.getmembers(module):
-                    if (inspect.isclass(obj) and
-                            issubclass(obj, BaseLLMInterface) and
-                            obj != BaseLLMInterface):
-                        cls.register_llm(obj)
-                        logger.info(f"Registered LLM interface: {obj.get_name()}")
-
-            except Exception as e:
-                logger.warning(f"Failed to load LLM interface {module_info.name}: {e}")
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.debug(traceback.format_exc())
+    # Remove all LLM interface methods - evaluators should use unified API directly
+    # @classmethod
+    # def get_llm(cls, name: str, **kwargs) -> BaseLLMInterface:
+    # @classmethod
+    # def list_llms(cls) -> list[str]:
+    # @classmethod
+    # def discover_llm_interfaces(cls) -> None:

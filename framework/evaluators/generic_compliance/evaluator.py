@@ -15,15 +15,10 @@ from ...core.base import (
     ModelRequirement
 )
 from ...core.model_manager import model_manager
+from ...api.base import ModelConfig
 
 # Configure logging
 logger = logging.getLogger(__name__)
-
-# Import ModelConfig with fallback
-try:
-    from framework.api.base import ModelConfig
-except ImportError:
-    ModelConfig = Any
 
 
 class GenericComplianceEvaluator(BaseEvaluator):
@@ -80,7 +75,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 "medium": 30,  # Scores >= 30 are medium risk
                 "low": 0  # Scores < 30 are low risk
             },
-            # NEW: Enhanced capability system
+            # Enhanced capability system
             capabilities=[
                 EvaluatorCapability.RULE_BASED,
                 EvaluatorCapability.LLM_ENHANCED,

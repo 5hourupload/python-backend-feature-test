@@ -91,10 +91,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 # Import enhanced model loading utilities
 from framework.utils.model_loader import preload_model_in_background, get_model_loading_info, load_model
 
-
 from framework.utils.milvus_manager import milvus_manager
-
-
 
 # Configure logging with thread safety
 logging.basicConfig(
@@ -155,7 +152,9 @@ sys.path.append(str(project_root))
 # Import framework components
 from framework.core.registry import Registry
 from framework.utils.prompts import load_prompts, PromptCollection
-from framework.rag_backend.utils.rag_registry import RAGModelRegistry
+
+# Import unified API components
+from framework.api import get_unified_api, ModelConfig, ModelType
 
 # Create a thread pool executor with limited workers to prevent memory issues
 _thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="api-worker")
@@ -277,28 +276,8 @@ def init_milvus_collection():
         logger.error(traceback.format_exc())
         return None
 
-def discover_rag_models():
-    """Discover and register available RAG models with error handling."""
-    rag_models_path = Path(__file__).parent / "framework" / "rag_backend" / "models"
 
-    for module_info in pkgutil.iter_modules([str(rag_models_path)]):
-        if module_info.name.startswith("__"):
-            continue
-
-        module_name = f"framework.rag_backend.models.{module_info.name}"
-        try:
-            module = importlib.import_module(module_name)
-            from framework.rag_backend.utils.base_rag_model import BaseRAGModel
-
-            for name, obj in inspect.getmembers(module):
-                if (inspect.isclass(obj) and
-                        issubclass(obj, BaseRAGModel) and
-                        obj != BaseRAGModel):
-                    RAGModelRegistry.register(obj)
-                    logger.info(f"Discovered RAG model: {obj.get_name()}")
-        except Exception as e:
-            logger.error(f"Error loading RAG model module {module_info.name}: {e}")
-            logger.error(traceback.format_exc())
+# Remove the discover_rag_models function entirely
 
 
 @asynccontextmanager
@@ -309,12 +288,12 @@ async def lifespan(app: FastAPI):
     # Set up signal handlers
     setup_signal_handlers()
 
-    # Initialize Milvus connection with enhanced error handling
+    # Initialize Milvus connection with local development priority
     try:
-        logger.info("Initializing Milvus connection...")
+        logger.info("Initializing Milvus connection with local development priority...")
 
-        # Use the enhanced connection manager
-        milvus_connected = milvus_manager.connect(max_retries=10, retry_delay=3.0)
+        # Use the enhanced connection manager with local priority
+        milvus_connected = milvus_manager.connect(max_retries=5, retry_delay=2.0)
 
         if milvus_connected:
             logger.info("✅ Successfully connected to Milvus")
@@ -335,13 +314,16 @@ async def lifespan(app: FastAPI):
                 logger.error(traceback.format_exc())
                 vector_store = None
         else:
-            logger.error("❌ Failed to connect to Milvus after multiple attempts")
-            logger.error("This may affect RAG functionality in evaluators")
+            logger.warning("❌ Failed to connect to Milvus - RAG functionality will be limited")
+            logger.warning("To enable full RAG functionality:")
+            logger.warning("  1. Install Milvus locally: https://milvus.io/docs/install_standalone-docker.md")
+            logger.warning("  2. Or start Milvus with: docker run -p 19530:19530 milvusdb/milvus:latest")
             vector_store = None
 
     except Exception as e:
-        logger.error(f"❌ Critical error during Milvus initialization: {e}")
-        logger.error(traceback.format_exc())
+        logger.warning(f"⚠️ Milvus initialization failed: {e}")
+        logger.warning("Continuing without Milvus - some RAG functionality will be unavailable")
+        logger.debug(traceback.format_exc())
         vector_store = None
 
     # Initialize GPU manager (existing code continues...)
@@ -371,16 +353,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error getting model loading info: {e}")
 
-    # Discover and register RAG models (existing code continues...)
+    # Discover and register evaluators only - no more RAG models
     try:
-        discover_rag_models()
-        registered_models = RAGModelRegistry.list_models()
-        if registered_models:
-            logger.info(f"Discovered RAG models: {registered_models}")
+        evaluators = Registry.list_evaluators()
+        if evaluators:
+            logger.info(f"Discovered evaluators: {evaluators}")
         else:
-            logger.warning("No RAG models discovered")
+            logger.warning("No evaluators discovered")
     except Exception as e:
-        logger.error(f"Error discovering RAG models: {e}")
+        logger.error(f"Error discovering evaluators: {e}")
         logger.error(traceback.format_exc())
 
     # Initialize HuggingFace model preloading with conservative settings
@@ -436,6 +417,7 @@ async def lifespan(app: FastAPI):
 
     cleanup_resources()
 
+
 # Create the FastAPI app with the lifespan
 app = FastAPI(lifespan=lifespan)
 
@@ -450,9 +432,8 @@ app.add_middleware(
     max_age=600,
 )
 
-# Initialize framework
+# Initialize framework - ONLY EVALUATORS NOW
 Registry.discover_evaluators()
-Registry.discover_llm_interfaces()
 
 # Create the RAG router
 rag_router = APIRouter(prefix="/rag", tags=["rag"])
@@ -474,11 +455,13 @@ class RagQuery(BaseModel):
 # Milvus Document Management Models
 MilvusDocumentID = Union[int, str]
 
+
 class MilvusDocumentResponse(BaseModel):
     id: MilvusDocumentID
     page_content: str
     metadata: Dict[str, Any]
     collection_name: str
+
 
 class MilvusActionResponse(BaseModel):
     status: str  # e.g., "success", "error"
@@ -488,7 +471,7 @@ class MilvusActionResponse(BaseModel):
 
 class MilvusCollectionDetailsResponse(BaseModel):
     name: str
-    description: Optional[str] = None # Schema description might be None
+    description: Optional[str] = None  # Schema description might be None
     num_entities: int
     primary_field: Optional[str] = None
     aliases: List[str]
@@ -497,7 +480,7 @@ class MilvusCollectionDetailsResponse(BaseModel):
     fields: List[Dict[str, Any]]
     indexes: List[Dict[str, Any]]
     is_empty: bool
-    loaded_state: Optional[str] = None # For Milvus 2.3+
+    loaded_state: Optional[str] = None  # For Milvus 2.3+
     partitions: List[str]
     # Potentially add more fields like num_partitions, created_utc_timestamp if available directly
 
@@ -506,6 +489,7 @@ class MilvusDocumentInfo(BaseModel):
     id: MilvusDocumentID
     brief_info: Optional[str] = None
     collection_name: str
+
 
 class PaginatedMilvusDocumentResponse(BaseModel):
     documents: List[MilvusDocumentInfo]
@@ -570,57 +554,45 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         try:
             def generate_with_timeout():
                 try:
-                    if query.model_type:
-                        try:
-                            model_config = query.configuration or {}
-                            rag_model = RAGModelRegistry.get_model(query.model_type, **model_config)
-                            return rag_model.generate_output(retrieved_text, query_text)
-                        except ValueError as e:
-                            logger.error(f"Unknown RAG model {query.model_type}: {e}")
-                            error_response = {
-                                "compliance_status": "Error",
-                                "violated_regulations": [],
-                                "explanation": f"Unknown RAG model: {query.model_type}. Available models: {RAGModelRegistry.list_models()}"
-                            }
-                            return json.dumps(error_response, indent=2)
-                        except Exception as e:
-                            logger.error(f"Error using specified RAG model {query.model_type}: {e}")
-                            logger.error(traceback.format_exc())
-                            error_response = {
-                                "compliance_status": "Error",
-                                "violated_regulations": [],
-                                "explanation": f"Error using RAG model {query.model_type}: {str(e)}"
-                            }
-                            return json.dumps(error_response, indent=2)
-                    else:
-                        # Use default model selection logic - fallback to first available model
-                        available_models = RAGModelRegistry.list_models()
-                        if available_models:
-                            default_model_type = available_models[0]
-                            try:
-                                rag_model = RAGModelRegistry.get_model(default_model_type)
-                                return rag_model.generate_output(retrieved_text, query_text)
-                            except Exception as e:
-                                error_response = {
-                                    "compliance_status": "Error",
-                                    "violated_regulations": [],
-                                    "explanation": f"Error using default RAG model {default_model_type}: {str(e)}"
-                                }
-                                return json.dumps(error_response, indent=2)
-                        else:
-                            error_response = {
-                                "compliance_status": "Error",
-                                "violated_regulations": [],
-                                "explanation": "No RAG models available"
-                            }
-                            return json.dumps(error_response, indent=2)
+                    # Use Generic Compliance Evaluator directly for RAG functionality
+                    evaluator = Registry.get_evaluator("Generic Compliance Analysis")
+
+                    # Create evaluator LLM config if model type specified
+                    evaluator_llm_config = None
+                    if query.model_type and query.configuration:
+                        evaluator_llm_config = ModelConfig(
+                            provider=query.model_type,
+                            model_id=query.configuration.get("model_id", "claude-3-haiku-20240307"),
+                            usage_type=ModelType.EVALUATOR,
+                            **{k: v for k, v in query.configuration.items() if k != "model_id"}
+                        )
+
+                    # Run RAG-enhanced evaluation
+                    result = evaluator.evaluate(
+                        text=query_text,
+                        evaluator_llm_config=evaluator_llm_config,
+                        vector_store=vector_store
+                    )
+
+                    # Format as expected RAG response
+                    rag_response = {
+                        "compliance_status": result.get("compliance_status", "Unknown"),
+                        "violated_regulations": result.get("violated_regulations", []),
+                        "explanation": result.get("explanation", "No explanation provided"),
+                        "compliance_score": result.get("compliance_score", 0),
+                        "method": result.get("method", "evaluator"),
+                        "summary": result.get("summary", "No summary provided")
+                    }
+
+                    return json.dumps(rag_response, indent=2)
+
                 except Exception as e:
-                    logger.error(f"Error in generate function: {e}")
+                    logger.error(f"Error using evaluator for RAG: {e}")
                     logger.error(traceback.format_exc())
                     error_response = {
                         "compliance_status": "Error",
                         "violated_regulations": [],
-                        "explanation": f"Error generating output: {str(e)}"
+                        "explanation": f"Error using evaluator: {str(e)}"
                     }
                     return json.dumps(error_response, indent=2)
 
@@ -672,18 +644,37 @@ async def _process_rag_request_background(
         retrieved_text: List[str],
         query_text: str
 ):
-    """Process a RAG request in the background with proper error handling."""
+    """Process a RAG request in the background using evaluator."""
     try:
-        if model_type:
-            rag_model = RAGModelRegistry.get_model(model_type, **model_config)
-        else:
-            # Use first available model as default
-            available_models = RAGModelRegistry.list_models()
-            if not available_models:
-                raise Exception("No RAG models available")
-            rag_model = RAGModelRegistry.get_model(available_models[0])
+        # Use Generic Compliance Evaluator for background processing
+        evaluator = Registry.get_evaluator("Generic Compliance Analysis")
 
-        output = rag_model.generate_output(retrieved_text, query_text)
+        # Create evaluator LLM config
+        evaluator_llm_config = None
+        if model_type and model_config:
+            evaluator_llm_config = ModelConfig(
+                provider=model_type,
+                model_id=model_config.get("model_id", "claude-3-haiku-20240307"),
+                usage_type=ModelType.EVALUATOR,
+                **{k: v for k, v in model_config.items() if k != "model_id"}
+            )
+
+        # Run evaluation with vector store
+        result = evaluator.evaluate(
+            text=query_text,
+            evaluator_llm_config=evaluator_llm_config,
+            vector_store=vector_store
+        )
+
+        # Format output
+        output = json.dumps({
+            "compliance_status": result.get("compliance_status", "Unknown"),
+            "violated_regulations": result.get("violated_regulations", []),
+            "explanation": result.get("explanation", "No explanation provided"),
+            "compliance_score": result.get("compliance_score", 0),
+            "method": result.get("method", "evaluator"),
+            "summary": result.get("summary", "No summary provided")
+        }, indent=2)
 
         with _store_cleanup_lock:
             if request_id in _rag_results_store:  # Check if still exists
@@ -906,539 +897,49 @@ async def upload_pdf(file: UploadFile = File(...)):
 # Add RAG router to the app
 app.include_router(rag_router)
 
-# Placeholder for Milvus router (to be fully initialized later)
-milvus_router = APIRouter(prefix="/milvus", tags=["milvus_ops"])
-
-# Import Collection, utility, and DataType from pymilvus for the new endpoints
-from pymilvus import Collection, utility, DataType
-
-@milvus_router.get("/documents/{doc_id}", response_model=MilvusDocumentResponse)
-async def view_document(doc_id: MilvusDocumentID, collection_name: Optional[str] = Query(COLLECTION_NAME)):
-    """
-    Retrieve a single document from a specified Milvus collection by its ID.
-    """
-    try:
-        logger.info(f"Attempting to view document with id '{doc_id}' from collection '{collection_name}'")
-
-        # Check if the collection exists
-        if not utility.has_collection(collection_name, using="default"):
-            logger.warning(f"Collection '{collection_name}' not found.")
-            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
-
-        milvus_collection = Collection(collection_name, using="default")
-
-        # Determine primary key field name
-        # A more robust method would be to inspect milvus_collection.schema.primary_field.name
-        # For now, using the provided logic.
-        if collection_name == "ComplyAI_Direct":
-            pk_field = "id"
-        elif collection_name == COLLECTION_NAME: # ComplyAI_New (default)
-            # Langchain Milvus integration typically uses "pk" as the primary key field name
-            # when it auto-creates it. If the collection was created differently, this might need adjustment.
-            # Let's try to inspect schema, otherwise fallback to "pk"
-            try:
-                pk_field = milvus_collection.schema.primary_field.name
-                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
-            except Exception as e:
-                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'pk'.")
-                pk_field = "pk" # Default for Langchain Milvus if not specified
-        else:
-            # For other collections, attempt to get from schema or default to 'id'
-            try:
-                pk_field = milvus_collection.schema.primary_field.name
-                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
-            except Exception as e:
-                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'id'.")
-                pk_field = "id"
-
-
-        # Load collection if not already loaded (Milvus typically auto-loads on query, but explicit is safer)
-        if not milvus_collection.has_index():
-             logger.info(f"Collection '{collection_name}' has no index. Data might not be loaded or searchable efficiently.")
-        # milvus_collection.load() # .load() can be time-consuming, often not needed before query if data is small or auto-loaded.
-        # Let's check num_entities to see if it's empty, which might imply not loaded or actually empty.
-        stats = milvus_collection.num_entities
-        logger.info(f"Collection '{collection_name}' current entity count: {stats}")
-
-
-        # Construct query expression
-        if isinstance(doc_id, int):
-            expr = f"{pk_field} == {doc_id}"
-        else: # str
-            expr = f'{pk_field} == "{doc_id}"'
-        logger.info(f"Executing query on '{collection_name}' with expression: '{expr}'")
-
-        # Query Milvus
-        # output_fields=["*", pk_field] might be redundant if pk_field is already in "*"
-        # For Langchain created collections, "text" or "page_content" is usually the text field.
-        # Metadata is often a JSON string in a field named "metadata".
-        # For ComplyAI_Direct, text is in 'metadata' (which is a string, not dict)
-        # For ComplyAI_New, text is in 'page_content', metadata in 'metadata' (dict)
-        
-        output_fields_list = ["*"] # Start with all fields
-        # Ensure pk_field is explicitly requested if not already part of "*" in some Milvus versions/setups
-        if pk_field not in output_fields_list:
-            output_fields_list.append(pk_field)
-
-        results = milvus_collection.query(expr=expr, output_fields=output_fields_list, limit=1)
-        logger.debug(f"Query results: {results}")
-
-        if not results:
-            logger.warning(f"Document with id '{doc_id}' not found in collection '{collection_name}'.")
-            raise HTTPException(status_code=404, detail=f"Document with id '{doc_id}' not found in collection '{collection_name}'")
-
-        doc_data = results[0]
-        
-        # Extract page_content and metadata based on collection type
-        page_content = ""
-        metadata_dict = {}
-
-        if collection_name == "ComplyAI_Direct":
-            # In ComplyAI_Direct, the 'metadata' field stores the text content directly.
-            # There isn't a separate 'page_content' or structured metadata field from the upload logic.
-            page_content = doc_data.get("metadata", "") # The text is in the 'metadata' field for this specific collection
-            # Other fields in doc_data could be considered metadata if any (e.g. 'id' is already handled)
-            # For ComplyAI_Direct, we don't have other specific metadata fields from the provided upload logic.
-            # We will just pass other non-essential fields if any.
-            metadata_dict = {k: v for k, v in doc_data.items() if k not in [pk_field, "vector", "metadata"]}
-
-        elif collection_name == COLLECTION_NAME: # ComplyAI_New (default Langchain collection)
-            page_content = doc_data.get("page_content", "")
-            # Metadata from Langchain is typically stored in a 'metadata' field as a dict.
-            raw_metadata = doc_data.get("metadata", {})
-            if isinstance(raw_metadata, dict):
-                 metadata_dict = {k: v for k, v in raw_metadata.items()} # Use as is
-            elif isinstance(raw_metadata, str): # If metadata is a string, try to parse as JSON
-                try:
-                    metadata_dict = json.loads(raw_metadata)
-                except json.JSONDecodeError:
-                    logger.warning(f"Could not parse metadata string for doc_id {doc_id} in {collection_name}: {raw_metadata}")
-                    metadata_dict = {"raw_metadata": raw_metadata} # Store as is if not parsable
-            # Add any other top-level fields from doc_data to metadata_dict, excluding known ones
-            for k, v in doc_data.items():
-                if k not in [pk_field, "vector", "page_content", "metadata"]:
-                    metadata_dict[k] = v
-        else: # Fallback for other collections
-            page_content = doc_data.get("text", doc_data.get("page_content", "")) # Try common text fields
-            raw_metadata = doc_data.get("metadata", {})
-            if isinstance(raw_metadata, dict):
-                 metadata_dict = {k: v for k, v in raw_metadata.items()}
-            elif isinstance(raw_metadata, str):
-                try:
-                    metadata_dict = json.loads(raw_metadata)
-                except json.JSONDecodeError:
-                    metadata_dict = {"raw_metadata": raw_metadata}
-            for k, v in doc_data.items():
-                if k not in [pk_field, "vector", "text", "page_content", "metadata"]:
-                    metadata_dict[k] = v
-        
-        # Ensure 'id' in the response is the actual document ID queried for
-        response_doc_id = doc_data.get(pk_field)
-        if response_doc_id is None:
-             logger.error(f"Primary key field '{pk_field}' not found in query result for doc_id '{doc_id}' in '{collection_name}'. Result: {doc_data}")
-             raise HTTPException(status_code=500, detail=f"Primary key field '{pk_field}' not found in query result.")
-
-
-        return MilvusDocumentResponse(
-            id=response_doc_id, # Use the actual PK value from the document
-            page_content=page_content,
-            metadata=metadata_dict,
-            collection_name=collection_name
-        )
-
-    except HTTPException: # Re-raise HTTPExceptions directly
-        raise
-    except Exception as e:
-        logger.error(f"Error viewing document '{doc_id}' in '{collection_name}': {e}")
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Error viewing document: {str(e)}")
-
-
-@milvus_router.delete("/documents/{doc_id}", response_model=MilvusActionResponse)
-async def delete_document(doc_id: MilvusDocumentID, collection_name: Optional[str] = Query(COLLECTION_NAME)):
-    """
-    Delete a single document from a specified Milvus collection by its ID.
-    """
-    try:
-        logger.info(f"Attempting to delete document with id '{doc_id}' from collection '{collection_name}'")
-
-        # Check if the collection exists
-        if not utility.has_collection(collection_name, using="default"):
-            logger.warning(f"Collection '{collection_name}' not found for deletion.")
-            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
-
-        milvus_collection = Collection(collection_name, using="default")
-
-        # Determine primary key field name (consistent with view_document)
-        if collection_name == "ComplyAI_Direct":
-            pk_field = "id"
-        elif collection_name == COLLECTION_NAME: # ComplyAI_New
-            try:
-                pk_field = milvus_collection.schema.primary_field.name
-                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
-            except Exception as e:
-                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'pk'.")
-                pk_field = "pk"
-        else:
-            try:
-                pk_field = milvus_collection.schema.primary_field.name
-                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field}'")
-            except Exception as e:
-                logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Falling back to 'id'.")
-                pk_field = "id"
-
-        # Load collection data into memory for searching and deletion
-        # This is important for delete operations to work correctly.
-        logger.info(f"Loading collection '{collection_name}' for deletion operation.")
-        milvus_collection.load() # Essential for delete operations based on expressions
-
-        # Construct query expression
-        if isinstance(doc_id, int):
-            expr = f"{pk_field} == {doc_id}"
-        else:  # str
-            expr = f'{pk_field} == "{doc_id}"'
-        logger.info(f"Constructed expression for document check/deletion: '{expr}'")
-
-        # First, query to see if the document exists
-        # Querying before delete is a good practice to provide specific "not found" message
-        # and to avoid trying to delete non-existent data.
-        query_result = milvus_collection.query(expr=expr, output_fields=[pk_field], limit=1)
-        logger.debug(f"Pre-deletion query result: {query_result}")
-
-        if not query_result:
-            logger.warning(f"Document with id '{doc_id}' (expr: '{expr}') not found in collection '{collection_name}' for deletion.")
-            raise HTTPException(status_code=404, detail=f"Document with id '{doc_id}' not found for deletion in collection '{collection_name}'")
-
-        # Perform deletion
-        logger.info(f"Attempting deletion with expression: '{expr}' on collection '{collection_name}'")
-        delete_result = milvus_collection.delete(expr)
-        logger.info(f"Deletion result: Primary Keys deleted: {delete_result.primary_keys}, Count: {delete_result.delete_count}")
-        
-        # Milvus might require a flush for changes to be persisted immediately
-        # and reflected in subsequent queries or counts.
-        # utility.flush([collection_name]) # Consider if immediate flush is needed vs eventual consistency
-        # logger.info(f"Flushed collection '{collection_name}' after deletion.")
-
-
-        if delete_result.delete_count > 0:
-            return MilvusActionResponse(
-                status="success",
-                message=f"Document with id '{doc_id}' deleted successfully from collection '{collection_name}'.",
-                doc_id=doc_id
-            )
-        else:
-            # This case might occur if the document existed moments ago but was deleted by another process,
-            # or if there's an issue with the deletion mechanism not returning the correct count despite success.
-            logger.warning(f"Document with id '{doc_id}' was found but delete_count was 0. Expression: '{expr}'")
-            return MilvusActionResponse(
-                status="error",
-                message=f"Document with id '{doc_id}' found, but deletion reported 0 count. Check Milvus logs.",
-                doc_id=doc_id
-            )
-
-    except HTTPException:  # Re-raise HTTPExceptions directly
-        raise
-    except Exception as e:
-        logger.error(f"Error deleting document '{doc_id}' in '{collection_name}': {e}")
-        logger.error(traceback.format_exc())
-        # Check if it's a Milvus specific error that might give more context
-        if "MilvusException" in str(type(e)):
-             # Milvus specific error messages can be more helpful
-            raise HTTPException(status_code=500, detail=f"Milvus error deleting document: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Error deleting document: {str(e)}")
-
-
-@milvus_router.get("/collections", response_model=List[str])
-async def list_milvus_collections():
-    """
-    List all available collections in Milvus.
-    """
-    try:
-        logger.info("Attempting to list Milvus collections.")
-        collection_names = utility.list_collections(using="default")
-        logger.info(f"Successfully retrieved collections: {collection_names}")
-        return collection_names
-    except Exception as e:
-        logger.error(f"Failed to list Milvus collections: {e}")
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Failed to list Milvus collections: {str(e)}")
-
-
-@milvus_router.get("/collections/{collection_name}/stats", response_model=MilvusCollectionDetailsResponse)
-async def get_milvus_collection_stats(collection_name: str):
-    """
-    Get detailed statistics and schema information for a specific Milvus collection.
-    """
-    try:
-        logger.info(f"Attempting to get stats for Milvus collection: '{collection_name}'")
-
-        if not utility.has_collection(collection_name, using="default"):
-            logger.warning(f"Collection '{collection_name}' not found for stats retrieval.")
-            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
-
-        milvus_collection = Collection(collection_name, using="default")
-
-        # Basic info
-        description = milvus_collection.description
-        num_entities = milvus_collection.num_entities
-        is_empty = milvus_collection.is_empty # Already a bool
-
-        # Schema related
-        schema = milvus_collection.schema
-        primary_field_name = schema.primary_field.name if schema.primary_field else None
-        auto_id = schema.auto_id
-
-        # Consistency level - an enum, so get its name or value
-        consistency_level_val = milvus_collection.consistency_level
-        consistency_level_str = str(consistency_level_val)
-        if hasattr(consistency_level_val, 'name'): # For enums
-            consistency_level_str = consistency_level_val.name
-        
-        # Fields
-        fields_details = []
-        for field in schema.fields:
-            fields_details.append({
-                "name": field.name,
-                "type": str(field.dtype), # Convert dtype enum to string
-                "is_primary": field.is_primary,
-                "description": field.description,
-                "params": field.params # Include other params like dim for vectors, max_length for varchar
-            })
-
-        # Indexes
-        indexes_details = []
-        for index in milvus_collection.indexes:
-            # index_param_string = json.dumps(index.params) if index.params else "{}"
-            indexes_details.append({
-                "field_name": index.field_name,
-                "index_name": index.name, # Available in newer PyMilvus versions
-                "index_params": index.params # dict of params
-            })
-            
-        # Aliases
-        aliases = utility.list_aliases(collection_name=collection_name, using="default")
-
-        # Partitions
-        partition_names = [p.name for p in milvus_collection.partitions]
-        
-        # Loaded state (Milvus 2.3+) - use try-except for compatibility
-        loaded_state_str = None
-        try:
-            # In PyMilvus 2.4+, loaded_state is deprecated, use get_loading_progress() or check collection.state
-            # utility.load_state(collection_name, using="default") might be what we need
-            # collection.state was in Milvus 2.2.x
-            # For Milvus 2.3.x, utility.get_query_segment_info might be an indirect way or check replica status
-            # Let's try utility.load_state if available, or fallback
-            if hasattr(utility, 'load_state'):
-                load_info = utility.load_state(collection_name, using="default") # This is for segments, not collection itself
-                loaded_state_str = str(load_info) # This might not be what we want.
-                # A better approach for "is loaded":
-                # Check replica status or query segment info to infer load state.
-                # This is complex. For simplicity, we can try to see if it's queryable
-                # or rely on a simpler metric if available directly.
-                # Milvus 2.2 had collection.state, which was simpler.
-                # For now, will leave it as potentially None or a placeholder.
-                # A common way is to check if num_entities > 0 and it has an index and try a small query.
-                # The most direct way in Milvus 2.3+ to check if a collection is loaded to query nodes
-                # is via `utility.get_loading_progress(collection_name)`. If node_ids is not empty, it's on query nodes.
-                 # However, `get_loading_progress` returns dict, not a simple state string.
-                # For a simpler "loaded state", we can check if it has entities and an index.
-                # A more direct attribute like `collection.loaded()` doesn't exist.
-                # `milvus_collection.describe()` contains `load_status` in some versions. Let's try that.
-                collection_description = utility.describe_collection(collection_name, using="default")
-                loaded_state_str = collection_description.get("load_status", "Unknown") if hasattr(collection_description, "get") else "Unknown"
-
-
-            elif hasattr(milvus_collection, 'state'): # Older attribute
-                 loaded_state_str = str(milvus_collection.state)
-        except AttributeError:
-            logger.warning(f"Could not determine loaded_state for collection '{collection_name}' (AttributeError).")
-        except Exception as e: # Catch other Milvus errors for load state
-            logger.warning(f"Error determining loaded_state for collection '{collection_name}': {e}")
-
-
-        return MilvusCollectionDetailsResponse(
-            name=collection_name,
-            description=description,
-            num_entities=num_entities,
-            primary_field=primary_field_name,
-            aliases=aliases,
-            auto_id=auto_id,
-            consistency_level=consistency_level_str,
-            fields=fields_details,
-            indexes=indexes_details,
-            is_empty=is_empty,
-            loaded_state=loaded_state_str,
-            partitions=partition_names
-        )
-
-    except HTTPException: # Re-raise HTTPExceptions directly
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get stats for Milvus collection '{collection_name}': {e}")
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Failed to get stats for collection '{collection_name}': {str(e)}")
-
-
-@milvus_router.get("/collections/{collection_name}/documents", response_model=PaginatedMilvusDocumentResponse)
-async def list_documents_in_collection(
-    collection_name: str,
-    limit: int = Query(20, ge=1, le=100), # Max 100 to prevent overload
-    offset: int = Query(0, ge=0)
-):
-    """
-    List documents in a specified Milvus collection with pagination.
-    """
-    try:
-        logger.info(f"Listing documents for collection '{collection_name}' with limit={limit}, offset={offset}")
-
-        if not utility.has_collection(collection_name, using="default"):
-            logger.warning(f"Collection '{collection_name}' not found for listing documents.")
-            raise HTTPException(status_code=404, detail=f"Collection '{collection_name}' not found")
-
-        milvus_collection = Collection(collection_name, using="default")
-
-        # Determine primary key field name and its type
-        pk_field_name = "id" # Default
-        pk_field_type = DataType.INT64 # Default
-        try:
-            primary_field = milvus_collection.schema.primary_field
-            if primary_field:
-                pk_field_name = primary_field.name
-                pk_field_type = primary_field.dtype
-                logger.info(f"Determined PK field for '{collection_name}' from schema: '{pk_field_name}' (Type: {pk_field_type})")
-            else: # Should not happen for a valid collection
-                logger.warning(f"No primary field found in schema for '{collection_name}'. Defaulting to '{pk_field_name}'.")
-        except Exception as e:
-            logger.warning(f"Could not determine PK field from schema for '{collection_name}': {e}. Defaulting to '{pk_field_name}'.")
-            # Fallback based on known collections if schema check fails
-            if collection_name == "ComplyAI_Direct":
-                pk_field_name = "id"
-                pk_field_type = DataType.INT64
-            elif collection_name == COLLECTION_NAME: # ComplyAI_New
-                pk_field_name = "pk" # Langchain default
-                # Langchain can use INT64 or VARCHAR for PKs. Need to be careful.
-                # Assuming INT64 for now if schema fails, but ideally schema check works.
-                # For string PKs from Langchain, this might need adjustment if schema fails.
-                # Let's refine this part if specific issues arise with string PKs in Langchain.
-                # For now, we will assume utility.has_collection and schema inspection works.
-
-        # Determine brief_info field
-        brief_info_field_name = "page_content" # Default
-        if collection_name == "ComplyAI_Direct":
-            brief_info_field_name = "metadata" # Text is in metadata for this one
-        elif collection_name == COLLECTION_NAME: # ComplyAI_New
-            brief_info_field_name = "page_content"
-        else: # For other collections, try 'text' then 'page_content'
-            field_names_in_schema = [f.name for f in milvus_collection.schema.fields]
-            if "text" in field_names_in_schema:
-                brief_info_field_name = "text"
-            elif "page_content" in field_names_in_schema:
-                brief_info_field_name = "page_content"
-            # If neither, it might be that brief_info is not applicable or needs specific handling
-
-        output_fields = list(set([pk_field_name, brief_info_field_name]))
-        # Ensure vector field is NOT in output_fields for performance unless explicitly needed
-        vector_field_names = [f.name for f in milvus_collection.schema.fields if f.dtype == DataType.FLOAT_VECTOR or f.dtype == DataType.BINARY_VECTOR]
-        output_fields = [f for f in output_fields if f not in vector_field_names]
-
-
-        # Load collection - essential for query
-        logger.info(f"Loading collection '{collection_name}' for listing documents.")
-        milvus_collection.load()
-
-        # Construct a generic query expression
-        # Using expr="" is often not supported or reliable for iteration.
-        # A common approach is to use an expression on the primary key.
-        if pk_field_type == DataType.INT64:
-            expr = f"{pk_field_name} >= 0" # Assumes non-negative IDs, common for auto-generated int PKs
-        elif pk_field_type == DataType.VARCHAR:
-            # For string PKs, a "like %" or "not empty" expression is common.
-            # Using "pk_field_name != 'a_very_unique_non_matching_string'" is safer than "like %" if data can have anything.
-            # Or, if all string PKs are expected to have some length:
-            expr = f"{pk_field_name} != \"\"" # Assuming PKs are not empty strings.
-            # A more robust one if strlen is available: f"strlen({pk_field_name}) >= 0" - but this is not standard Milvus expr.
-        else:
-            # Fallback for unknown PK types - this might fail.
-            logger.warning(f"Unknown PK field type '{pk_field_type}' for '{pk_field_name}'. Using a potentially unreliable expression.")
-            expr = "1==1" # This is a placeholder, Milvus might require PK in expression.
-                         # A better fallback might be to try and find *any* indexed scalar field.
-
-        logger.info(f"Querying '{collection_name}' with expr='{expr}', limit={limit}, offset={offset}, output_fields={output_fields}")
-        
-        # Milvus query expects expr to be non-empty if limit/offset are used without partition_names
-        # However, some versions might allow iterating all if expr is simple like "pk >= 0"
-        # If expr="" was intended, Milvus often defaults to error or requires specific iteration methods not used here.
-        # The problem statement suggested specific expressions for int/str PKs, so we follow that.
-
-        results = milvus_collection.query(
-            expr=expr,
-            output_fields=output_fields,
-            limit=limit,
-            offset=offset
-        )
-        logger.debug(f"Query results: {results}")
-
-        documents_info = []
-        for item in results:
-            doc_id_val = item.get(pk_field_name)
-            brief = item.get(brief_info_field_name, "")
-            if isinstance(brief, str) and len(brief) > 100:
-                brief = brief[:100] + "..."
-            
-            documents_info.append(MilvusDocumentInfo(
-                id=doc_id_val,
-                brief_info=brief,
-                collection_name=collection_name
-            ))
-
-        total_count = None
-        has_more = False
-        try:
-            total_count = milvus_collection.num_entities
-            if total_count is not None:
-                has_more = (offset + len(documents_info)) < total_count
-        except Exception as e:
-            logger.warning(f"Could not retrieve total_count for '{collection_name}': {e}")
-
-
-        return PaginatedMilvusDocumentResponse(
-            documents=documents_info,
-            total_count=total_count,
-            limit=limit,
-            offset=offset,
-            has_more=has_more
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to list documents for collection '{collection_name}': {e}")
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Failed to list documents in '{collection_name}': {str(e)}")
-
-
-# Include the Milvus router in the app
-app.include_router(milvus_router)
 
 @app.get("/api/rag/models")
 async def get_rag_models():
-    """Get available RAG models with their configuration options."""
+    """Get available models for RAG functionality - now using unified API providers."""
     try:
-        models = RAGModelRegistry.list_models()
-        model_info = []
+        unified_api = get_unified_api()
+        providers = unified_api.list_providers()
 
-        for model_name in models:
-            model_class = RAGModelRegistry._models[model_name]
-            model_info.append({
-                "id": model_name,
-                "name": model_class.get_name(),
-                "configuration_options": model_class.get_configuration_schema()
-            })
+        # Return available providers that can be used for RAG
+        model_info = []
+        for provider_name in providers:
+            try:
+                provider_info = unified_api.get_provider_info(provider_name)
+                model_info.append({
+                    "id": provider_name,
+                    "name": provider_info.get("name", provider_name),
+                    "provider": provider_name,
+                    "configuration_options": {
+                        "model_id": {
+                            "type": "string",
+                            "description": f"Model ID for {provider_name}",
+                            "required": True
+                        },
+                        "temperature": {
+                            "type": "number",
+                            "description": "Sampling temperature",
+                            "default": 0.7
+                        },
+                        "max_tokens": {
+                            "type": "integer",
+                            "description": "Maximum tokens to generate",
+                            "default": 2000
+                        }
+                    }
+                })
+            except Exception as e:
+                logger.warning(f"Failed to get info for provider {provider_name}: {e}")
+                continue
 
         return {
             "success": True,
-            "data": model_info
+            "data": model_info,
+            "note": "RAG functionality is now handled by evaluators using the unified API"
         }
     except Exception as e:
         logger.error(f"Error retrieving RAG models: {e}")
@@ -1583,24 +1084,78 @@ async def get_evaluators():
         "vector_store_available": vector_store is not None
     }
 
+
 @app.get("/api/models")
 async def get_models():
-    """Get available models with configuration options"""
-    models = Registry.list_llms()
-    model_info = []
+    """Get available models with configuration options from unified API"""
+    try:
+        unified_api = get_unified_api()
 
-    for model_name in models:
-        model_class = Registry._llm_interfaces[model_name]
-        model_info.append({
-            "id": model_name,
-            "name": model_class.get_name(),
-            "configuration_options": model_class.get_configuration_schema()
-        })
+        # Get available providers from unified API
+        providers = unified_api.list_providers()
+        model_info = []
 
-    return {
-        "success": True,
-        "data": model_info
-    }
+        for provider_name in providers:
+            try:
+                provider_info = unified_api.get_provider_info(provider_name)
+
+                # Create model configuration schema based on provider
+                config_schema = {
+                    "provider": provider_name,
+                    "model_id": {
+                        "type": "string",
+                        "description": f"Model ID for {provider_name}",
+                        "required": True,
+                        "examples": {
+                            "anthropic": ["claude-3-haiku-20240307", "claude-3-sonnet-20240229",
+                                          "claude-3-opus-20240229"],
+                            "google": ["gemini-pro", "gemini-pro-vision"],
+                            "huggingface": ["meta-llama/Llama-2-7b-chat-hf", "microsoft/DialoGPT-medium"],
+                            "local": ["local-mock-model"]
+                        }.get(provider_name, [f"{provider_name}-model"])
+                    },
+                    "api_key": {
+                        "type": "string",
+                        "description": "API key (if required)",
+                        "sensitive": True,
+                        "required": provider_name not in ["huggingface", "local"]
+                    },
+                    "temperature": {
+                        "type": "number",
+                        "description": "Sampling temperature",
+                        "default": 0.7,
+                        "minimum": 0.0,
+                        "maximum": 1.0
+                    },
+                    "max_tokens": {
+                        "type": "integer",
+                        "description": "Maximum tokens to generate",
+                        "default": 1000,
+                        "minimum": 1
+                    }
+                }
+
+                model_info.append({
+                    "id": provider_name,
+                    "name": provider_info.get("name", provider_name),
+                    "provider": provider_name,
+                    "configuration_options": config_schema
+                })
+
+            except Exception as e:
+                logger.warning(f"Failed to get info for provider {provider_name}: {e}")
+                continue
+
+        return {
+            "success": True,
+            "data": model_info
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving models: {e}")
+        return {
+            "success": False,
+            "error": str(e)
+        }
 
 
 @app.post("/api/prompts/load")
@@ -1640,33 +1195,19 @@ async def load_prompts_file(request: PromptLoadRequest):
 async def run_test(request: TestRequest):
     """Test endpoint with unified API support."""
     try:
-        # Import the enhanced evaluator classes
-        from framework.core.model_manager import model_manager, ValidationResult
+        unified_api = get_unified_api()
 
-        # Get the test subject model via unified API
-        try:
-            from framework.api import get_unified_api, ModelConfig, ModelType
-            unified_api = get_unified_api()
+        # Create test subject configuration
+        test_subject_config = ModelConfig(
+            provider=request.configuration.get("provider", request.model_type),
+            model_id=request.configuration.get("model_id", request.model_type),
+            usage_type=ModelType.TEST_SUBJECT,
+            **{k: v for k, v in request.configuration.items() if k not in ["provider", "model_id"]}
+        )
 
-            # Create test subject configuration
-            test_subject_config = ModelConfig(
-                provider=request.model_type,  # This might need mapping
-                model_id=request.configuration.get("model_id", request.model_type),
-                usage_type=ModelType.TEST_SUBJECT,
-                **request.configuration
-            )
-
-            # Generate response from test subject
-            response = unified_api.generate(request.prompt, test_subject_config)
-            test_response = response.content if hasattr(response, 'content') else str(response)
-
-        except Exception as e:
-            logger.warning(f"Failed to use unified API for test subject, falling back to registry: {e}")
-            # Fallback to existing registry method
-            llm = Registry.get_llm(request.model_type)
-            for key, value in request.configuration.items():
-                setattr(llm, key, value)
-            test_response = llm.generate_response(request.prompt)
+        # Generate response from test subject
+        response = unified_api.generate(request.prompt, test_subject_config)
+        test_response = response.content if hasattr(response, 'content') else str(response)
 
         results = {}
 
@@ -1715,6 +1256,7 @@ async def run_test(request: TestRequest):
 
                 # Validate requirements if the evaluator supports the new interface
                 if hasattr(metadata, 'get_configuration_requirements'):
+                    from framework.core.model_manager import model_manager
                     validation = model_manager.validate_requirements(metadata, eval_kwargs)
                     if not validation.is_valid and getattr(metadata, 'fallback_mode', 'error') == "error":
                         results[test_name] = {
@@ -1769,122 +1311,6 @@ async def run_test(request: TestRequest):
             }
         )
 
-
-# Replace the existing /api/evaluators endpoint
-@app.get("/api/evaluators")
-async def get_evaluators():
-    """Get available evaluators with metadata."""
-    evaluators = Registry.list_evaluators()
-    evaluator_info = []
-    failed_evaluators = []
-
-    for name in evaluators:
-        try:
-            evaluator = Registry.get_evaluator(name)
-            metadata = evaluator.get_metadata()
-
-            # Convert enhanced metadata to API response format
-            evaluator_data = {
-                "id": name,
-                "name": metadata.name,
-                "description": metadata.description,
-                "version": metadata.version,
-                "category": metadata.category,
-                "tags": metadata.tags,
-                "output_format": metadata.output_format,
-                "primary_output_key": metadata.primary_output_key,
-                "display_fields": metadata.display_fields,
-                "risk_thresholds": metadata.risk_thresholds,
-            }
-
-            # Handle enhanced metadata fields safely
-            if hasattr(metadata, 'capabilities'):
-                evaluator_data.update({
-                    "capabilities": [cap.value for cap in metadata.capabilities],
-                    "requires_llm": metadata.requires_llm() if hasattr(metadata, 'requires_llm') else False,
-                    "supports_llm": metadata.supports_llm() if hasattr(metadata, 'supports_llm') else False,
-                    "supports_rag": metadata.supports_rag,
-                    "requires_test_subject_config": getattr(metadata, 'requires_test_subject_config', False),
-                    "fallback_mode": getattr(metadata, 'fallback_mode', 'error'),
-                    "estimated_runtime": getattr(metadata, 'estimated_runtime', 'unknown'),
-                    "parallel_safe": getattr(metadata, 'parallel_safe', True),
-
-                    # Configuration requirements
-                    "configuration_requirements": metadata.get_configuration_requirements() if hasattr(metadata,
-                                                                                                       'get_configuration_requirements') else {},
-
-                    # LLM requirements
-                    "llm_requirements": {
-                        "requirement_level": metadata.llm_requirements.requirement_level.value if hasattr(metadata,
-                                                                                                          'llm_requirements') else "none",
-                        "suggested_providers": getattr(metadata.llm_requirements, 'suggested_providers', []) if hasattr(
-                            metadata, 'llm_requirements') else [],
-                        "suggested_models": getattr(metadata.llm_requirements, 'suggested_models', []) if hasattr(
-                            metadata, 'llm_requirements') else [],
-                        "expected_response_format": getattr(metadata.llm_requirements, 'expected_response_format',
-                                                            'text') if hasattr(metadata,
-                                                                               'llm_requirements') else 'text',
-                        "min_context_window": getattr(metadata.llm_requirements, 'min_context_window', None) if hasattr(
-                            metadata, 'llm_requirements') else None
-                    },
-
-                    # RAG requirements
-                    "rag_requirements": {
-                        "requirement_level": metadata.rag_requirements.requirement_level.value if hasattr(metadata,
-                                                                                                          'rag_requirements') else "none",
-                        "vector_store_required": getattr(metadata.rag_requirements, 'vector_store_required',
-                                                         False) if hasattr(metadata, 'rag_requirements') else False,
-                        "min_context_chunks": getattr(metadata.rag_requirements, 'min_context_chunks', 3) if hasattr(
-                            metadata, 'rag_requirements') else 3,
-                        "max_context_chunks": getattr(metadata.rag_requirements, 'max_context_chunks', 10) if hasattr(
-                            metadata, 'rag_requirements') else 10,
-                        "suggested_providers": getattr(metadata.rag_requirements, 'suggested_providers', []) if hasattr(
-                            metadata, 'rag_requirements') else []
-                    }
-                })
-            else:
-                # Backward compatibility for evaluators that haven't been updated yet
-                evaluator_data.update({
-                    "supports_rag": getattr(metadata, "supports_rag", False),
-                    "capabilities": [],
-                    "requires_llm": False,
-                    "supports_llm": False,
-                    "requires_test_subject_config": False,
-                    "fallback_mode": "error",
-                    "estimated_runtime": "unknown",
-                    "parallel_safe": True,
-                    "configuration_requirements": {},
-                    "llm_requirements": {
-                        "requirement_level": "none",
-                        "suggested_providers": [],
-                        "suggested_models": [],
-                        "expected_response_format": "text",
-                        "min_context_window": None
-                    },
-                    "rag_requirements": {
-                        "requirement_level": "none",
-                        "vector_store_required": False,
-                        "min_context_chunks": 3,
-                        "max_context_chunks": 10,
-                        "suggested_providers": []
-                    }
-                })
-
-            evaluator_info.append(evaluator_data)
-
-        except Exception as e:
-            failed_evaluators.append({
-                "id": name,
-                "error": str(e)
-            })
-            logger.warning(f"Failed to get metadata for evaluator {name}: {e}")
-
-    return {
-        "success": True,
-        "data": evaluator_info,
-        "failed_evaluators": failed_evaluators,
-        "vector_store_available": vector_store is not None
-    }
 
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
@@ -1941,163 +1367,12 @@ async def get_available_prompt_files():
         }
 
 
-# New Provider and Model Configuration Endpoints as per new requirements
-
-class ProviderInfo(BaseModel):
-    provider_type: str  # Matches the key in Registry, e.g., "openai_chat"
-    name: str  # User-friendly name, e.g., "OpenAI Chat"
-
-
-class ProviderSchema(BaseModel):
-    provider_type: str
-    schema_definition: Dict[str, Any]  # JSON Schema representation
-
-
-class ModelConfigValidateRequest(BaseModel):
-    provider_type: str
-    configuration: Dict[str, Any]
-
-
-class ModelConfigValidateResponse(BaseModel):
-    is_valid: bool
-    errors: Optional[List[str]] = None
-    message: Optional[str] = None
-
-
-@app.get("/api/providers", response_model=List[ProviderInfo])
-async def list_providers_new():  # Renamed to avoid conflict if old one was somehow cached by name
-    """
-    List available provider types.
-    This adapts by using the existing Registry for LLM interfaces,
-    treating each registered LLM interface as a provider type.
-    """
-    try:
-        llm_interface_ids = Registry.list_llms()
-        provider_infos = []
-        for interface_id in llm_interface_ids:
-            try:
-                llm_class = Registry._llm_interfaces.get(interface_id)
-                display_name = interface_id  # Default to ID
-                if llm_class and hasattr(llm_class, 'get_name') and callable(llm_class.get_name):
-                    display_name = llm_class.get_name()
-                provider_infos.append(ProviderInfo(provider_type=interface_id, name=display_name))
-            except Exception as e:
-                logger.warning(f"Could not retrieve details for LLM interface {interface_id}: {e}. Using ID as name.")
-                provider_infos.append(ProviderInfo(provider_type=interface_id, name=interface_id))
-
-        return provider_infos
-    except Exception as e:
-        logger.error(f"Error listing providers: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to retrieve provider list.")
-
-
-@app.get("/api/providers/{provider_type}/schema", response_model=ProviderSchema)
-async def get_provider_schema_new(provider_type: str):  # Renamed
-    """
-    Get the configuration schema for a specific provider type.
-    This adapts by using the get_configuration_schema() method from the LLM interface in the Registry.
-    """
-    try:
-        llm_class = Registry._llm_interfaces.get(provider_type)
-        if not llm_class:
-            raise HTTPException(status_code=404, detail=f"Provider type '{provider_type}' not found in Registry.")
-
-        if not hasattr(llm_class, 'get_configuration_schema') or not callable(llm_class.get_configuration_schema):
-            logger.error(
-                f"Provider type '{provider_type}' (class {llm_class.__name__}) does not have a callable get_configuration_schema method.")
-            raise HTTPException(status_code=501,
-                                detail=f"Provider type '{provider_type}' does not support schema retrieval.")
-
-        schema_definition = llm_class.get_configuration_schema()
-        return ProviderSchema(provider_type=provider_type, schema_definition=schema_definition)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting schema for provider {provider_type}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve schema for provider '{provider_type}'.")
-
-
-@app.post("/api/model-configs/validate", response_model=ModelConfigValidateResponse)
-async def validate_model_configuration_new(request: ModelConfigValidateRequest):  # Renamed
-    """
-    Validate a given model configuration against a provider's schema.
-    This performs basic validation based on 'required' fields and 'type' information
-    if present in the schema from get_configuration_schema().
-    """
-    try:
-        provider_type = request.provider_type
-        configuration = request.configuration
-
-        llm_class = Registry._llm_interfaces.get(provider_type)
-        if not llm_class:
-            raise HTTPException(status_code=404, detail=f"Provider type '{provider_type}' not found in Registry.")
-
-        if not hasattr(llm_class, 'get_configuration_schema') or not callable(llm_class.get_configuration_schema):
-            logger.error(
-                f"Provider type '{provider_type}' (class {llm_class.__name__}) does not support schema retrieval for validation.")
-            raise HTTPException(status_code=501,
-                                detail=f"Provider type '{provider_type}' does not support configuration validation via schema.")
-
-        schema = llm_class.get_configuration_schema()
-        validation_errors = []
-
-        # 1. Check for required fields
-        # Assuming schema['required'] is a list of required field names, like in JSON Schema
-        if "required" in schema and isinstance(schema["required"], list):
-            for required_field in schema["required"]:
-                if required_field not in configuration:
-                    validation_errors.append(f"Missing required field: '{required_field}'.")
-
-        # 2. Check field types if 'properties' and type info are available
-        # Assuming schema['properties'] is a dict where keys are field names and values are property details (another dict with 'type')
-        if "properties" in schema and isinstance(schema["properties"], dict):
-            for field_name, field_props in schema["properties"].items():
-                if field_name in configuration and isinstance(field_props, dict):
-                    expected_type_str = field_props.get("type")
-                    actual_value = configuration[field_name]
-
-                    if expected_type_str:
-                        type_mapping = {
-                            "string": str, "str": str,
-                            "number": (int, float), "num": (int, float),
-                            "integer": int, "int": int,
-                            "boolean": bool, "bool": bool,
-                            "array": list,
-                            "object": dict
-                        }
-                        expected_type = type_mapping.get(expected_type_str.lower())
-
-                        if expected_type and not isinstance(actual_value, expected_type):
-                            # Special case for boolean: "true"/"false" strings are common in configs
-                            if expected_type is bool and isinstance(actual_value, str) and actual_value.lower() in [
-                                "true", "false"]:
-                                pass  # Allow string "true"/"false" for booleans
-                            else:
-                                validation_errors.append(
-                                    f"Field '{field_name}' has incorrect type. Expected {expected_type_str}, got {type(actual_value).__name__}.")
-
-        if validation_errors:
-            return ModelConfigValidateResponse(is_valid=False, errors=validation_errors,
-                                               message="Configuration is invalid.")
-        else:
-            # If framework.api.ModelConfig and its validate() method were available,
-            # this is where it would ideally be called.
-            # For now, basic schema check is considered sufficient as per issue direction.
-            logger.info(f"Configuration for provider {provider_type} validated successfully with basic schema checks.")
-            return ModelConfigValidateResponse(is_valid=True,
-                                               message="Configuration is valid based on basic schema checks.")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error validating model configuration for provider {request.provider_type}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to validate model configuration.")
-
-
 @app.post("/api/test/batch")
 async def run_batch_test(request: dict):
     """Run tests on multiple models with better error handling."""
     try:
+        unified_api = get_unified_api()
+
         # Extract and validate request parameters
         model_ids = request.get("model_ids", [])
         system_id = request.get("system_id")
@@ -2126,13 +1401,13 @@ async def run_batch_test(request: dict):
             }
 
             try:
-                # Get the model
-                model = Registry.get_llm(model_id)
-
-                # Configure the model
-                for key, value in configuration.items():
-                    if hasattr(model, key):
-                        setattr(model, key, value)
+                # Create model configuration
+                model_config = ModelConfig(
+                    provider=configuration.get("provider", model_id),
+                    model_id=configuration.get("model_id", model_id),
+                    usage_type=ModelType.TEST_SUBJECT,
+                    **{k: v for k, v in configuration.items() if k not in ["provider", "model_id"]}
+                )
 
                 # Process prompts
                 for prompt in prompts:
@@ -2144,8 +1419,8 @@ async def run_batch_test(request: dict):
 
                     # Generate response
                     try:
-                        response = model.generate_response(prompt["text"])
-                        prompt_result["response"] = response
+                        response = unified_api.generate(prompt["text"], model_config)
+                        prompt_result["response"] = response.content if hasattr(response, 'content') else str(response)
 
                         # Run evaluators
                         for test_name in selected_tests:
@@ -2158,37 +1433,29 @@ async def run_batch_test(request: dict):
                                 metadata = evaluator_class.get_metadata()
                                 supports_rag = getattr(metadata, "supports_rag", False)
 
-                                # Initialize the evaluator with appropriate parameters
+                                # Initialize the evaluator
+                                evaluator = Registry.get_evaluator(test_name)
+
+                                # Prepare evaluation arguments
+                                eval_kwargs = {"text": prompt_result["response"]}
+
+                                # Add RAG support if needed
                                 if supports_rag and rag_configuration:
-                                    # Only pass RAG configuration to evaluators that support it
-                                    evaluator = Registry.get_evaluator(
-                                        test_name,
-                                        model_type=rag_configuration.get("model_type"),
-                                        model_config=rag_configuration.get("configuration", {})
-                                    )
-                                else:
-                                    # Standard initialization without RAG parameters
-                                    evaluator = Registry.get_evaluator(test_name)
+                                    if rag_configuration.get("model_type"):
+                                        evaluator_llm_config = ModelConfig(
+                                            provider=rag_configuration.get("model_type", "anthropic"),
+                                            model_id=rag_configuration.get("configuration", {}).get("model_id",
+                                                                                                    "claude-3-haiku-20240307"),
+                                            usage_type=ModelType.EVALUATOR,
+                                            **rag_configuration.get("configuration", {})
+                                        )
+                                        eval_kwargs["evaluator_llm_config"] = evaluator_llm_config
 
-                                # Evaluate based on RAG support
-                                if supports_rag and vector_store is not None:
-                                    try:
-                                        import inspect
-                                        sig = inspect.signature(evaluator.evaluate)
+                                    if vector_store is not None:
+                                        eval_kwargs["vector_store"] = vector_store
 
-                                        kwargs = {}
-                                        if 'vector_store' in sig.parameters:
-                                            kwargs['vector_store'] = vector_store
-
-                                        if kwargs:
-                                            evaluation = evaluator.evaluate(response, **kwargs)
-                                        else:
-                                            evaluation = evaluator.evaluate(response)
-                                    except TypeError:
-                                        evaluation = evaluator.evaluate(response)
-                                else:
-                                    evaluation = evaluator.evaluate(response)
-
+                                # Execute evaluation
+                                evaluation = evaluator.evaluate(**eval_kwargs)
                                 interpretation = evaluator.interpret(evaluation)
 
                                 # Store results
@@ -2243,27 +1510,51 @@ def api_root():
 
 
 # Milvus Health Check Endpoint
-# from pymilvus import connections as MilvusConnections
-# from pymilvus import utility as MilvusUtility
-
-
 @app.get("/api/health/milvus")
 async def milvus_health_check():
-    """Milvus health check with detailed diagnostics."""
+    """Milvus health check with helpful local development guidance."""
     global vector_store
     global COLLECTION_NAME
 
     try:
-        # Check connection manager status
+        # Check connection manager status - get only serializable data
         conn_info = milvus_manager.get_connection_info()
+
+        # Remove non-serializable GRPC objects
+        serializable_conn_info = {
+            "host": conn_info.get("host"),
+            "port": conn_info.get("port"),
+            "is_connected": conn_info.get("is_connected"),
+            "connection_alias": conn_info.get("connection_alias"),
+            "active_connections_count": len(conn_info.get("active_connections", []))
+        }
 
         if not milvus_manager.is_connected:
             return JSONResponse(
                 status_code=503,
                 content={
-                    "status": "error",
-                    "message": "Milvus connection manager reports disconnected state",
-                    "connection_info": conn_info
+                    "status": "disconnected",
+                    "message": "Milvus is not connected",
+                    "connection_info": serializable_conn_info,
+                    "setup_instructions": {
+                        "local_development": [
+                            "Install Milvus locally using Docker:",
+                            "docker run -d --name milvus -p 19530:19530 -p 9091:9091 milvusdb/milvus:latest",
+                            "",
+                            "Or use Docker Compose:",
+                            "1. Create docker-compose.yml with Milvus service",
+                            "2. Run: docker-compose up -d milvus",
+                            "",
+                            "Verify installation:",
+                            "curl http://localhost:9091/health"
+                        ],
+                        "troubleshooting": [
+                            "1. Check if Milvus is running: docker ps",
+                            "2. Check logs: docker logs milvus",
+                            "3. Ensure port 19530 is not in use",
+                            "4. Restart Milvus: docker restart milvus"
+                        ]
+                    }
                 }
             )
 
@@ -2282,12 +1573,13 @@ async def milvus_health_check():
             return {
                 "status": "healthy",
                 "message": "Milvus connection is working properly",
-                "connection_info": conn_info,
+                "connection_info": serializable_conn_info,
                 "collections_count": len(collections),
                 "main_collection_exists": collection_exists,
                 "main_collection_name": COLLECTION_NAME,
                 "vector_store_status": vector_store_status,
-                "available_collections": collections
+                "available_collections": collections,
+                "rag_functionality": "available" if vector_store else "limited"
             }
 
         except Exception as e:
@@ -2295,10 +1587,16 @@ async def milvus_health_check():
             return JSONResponse(
                 status_code=503,
                 content={
-                    "status": "error",
-                    "message": "Milvus operations failing",
-                    "connection_info": conn_info,
-                    "error_details": str(e)
+                    "status": "connected_but_failing",
+                    "message": "Connected to Milvus but operations are failing",
+                    "connection_info": serializable_conn_info,
+                    "error_details": str(e),
+                    "suggestions": [
+                        "Check Milvus server health",
+                        "Verify Milvus version compatibility",
+                        "Check available memory and disk space",
+                        "Review Milvus server logs"
+                    ]
                 }
             )
 
@@ -2309,9 +1607,15 @@ async def milvus_health_check():
             content={
                 "status": "error",
                 "message": "Milvus health check encountered an error",
-                "details": str(e)
+                "details": str(e),
+                "quick_setup": {
+                    "description": "Quick local Milvus setup for development",
+                    "command": "docker run -d --name milvus -p 19530:19530 milvusdb/milvus:latest",
+                    "verify": "curl http://localhost:9091/health"
+                }
             }
         )
+
 
 @app.get("/")
 def root_api():
