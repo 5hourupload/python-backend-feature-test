@@ -3,6 +3,7 @@ import os
 import time
 import logging
 import asyncio
+import json
 from typing import Dict, Any, Generator, AsyncGenerator, List, Optional
 
 import requests
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 class AnthropicProvider(BaseModelProvider):
-    """Provider for Anthropic's Claude models with improved session management."""
+    """Provider for Anthropic's Claude models with improved session management and detailed logging."""
 
     DEFAULT_API_URL = "https://api.anthropic.com/v1/messages"
     KNOWN_MODELS = [
@@ -160,8 +161,94 @@ class AnthropicProvider(BaseModelProvider):
 
         return payload
 
+    def _log_request_response(self, payload: Dict[str, Any], api_response: requests.Response,
+                              response_data: Dict[str, Any] = None, error_detail: APIErrorDetail = None) -> None:
+        """Log detailed request and response information."""
+        try:
+            # Log request details
+            usage_type = getattr(self.config, 'usage_type', 'unknown')
+
+            # Create a safe payload copy for logging (remove sensitive data)
+            safe_payload = payload.copy()
+
+            # Log the request
+            logger.info(f"🚀 Anthropic {usage_type} Request to {self.config.model_id}:")
+            logger.info(f"   Model: {safe_payload.get('model', 'unknown')}")
+            logger.info(f"   Max tokens: {safe_payload.get('max_tokens', 'unknown')}")
+            logger.info(f"   Temperature: {safe_payload.get('temperature', 'unknown')}")
+
+            # Log messages content (truncated for readability)
+            messages = safe_payload.get('messages', [])
+            for i, msg in enumerate(messages):
+                role = msg.get('role', 'unknown')
+                content = msg.get('content', '')
+                truncated_content = content[:200] + "..." if len(content) > 200 else content
+                logger.info(f"   Message {i + 1} ({role}): {truncated_content}")
+
+            # Log system prompt if present
+            if safe_payload.get('system'):
+                system_truncated = safe_payload['system'][:200] + "..." if len(safe_payload['system']) > 200 else \
+                safe_payload['system']
+                logger.info(f"   System: {system_truncated}")
+
+            # Log response details
+            logger.info(f"📥 Anthropic Response (Status: {api_response.status_code}):")
+
+            if error_detail:
+                logger.error(f"   ❌ Error: {error_detail.message}")
+                logger.error(f"   Error Type: {error_detail.type}")
+                if error_detail.code:
+                    logger.error(f"   Error Code: {error_detail.code}")
+            elif response_data:
+                # Log successful response
+                content_list = response_data.get('content', [])
+                if content_list and isinstance(content_list, list):
+                    response_text = content_list[0].get('text', 'No text content')
+                    truncated_response = response_text[:300] + "..." if len(response_text) > 300 else response_text
+                    logger.info(f"   ✅ Response: {truncated_response}")
+                else:
+                    logger.info(f"   ✅ Response: {str(response_data)[:300]}...")
+
+                # Log usage statistics
+                usage = response_data.get('usage', {})
+                if usage:
+                    input_tokens = usage.get('input_tokens', 0)
+                    output_tokens = usage.get('output_tokens', 0)
+                    total_tokens = input_tokens + output_tokens
+                    logger.info(f"   📊 Usage: {input_tokens} in + {output_tokens} out = {total_tokens} total tokens")
+
+                    # Log cost estimation (approximate)
+                    cost_estimate = self._estimate_cost(self.config.model_id, input_tokens, output_tokens)
+                    if cost_estimate:
+                        logger.info(f"   💰 Estimated cost: ${cost_estimate:.6f}")
+
+            logger.info("─" * 60)  # Separator line
+
+        except Exception as e:
+            logger.warning(f"Error logging request/response details: {e}")
+
+    def _estimate_cost(self, model_id: str, input_tokens: int, output_tokens: int) -> Optional[float]:
+        """Estimate the cost of the API call based on current Anthropic pricing."""
+        # Approximate pricing as of 2024 (prices may change)
+        pricing = {
+            "claude-3-haiku-20240307": {"input": 0.00025, "output": 0.00125},  # per 1K tokens
+            "claude-3-sonnet-20240229": {"input": 0.003, "output": 0.015},
+            "claude-3-opus-20240229": {"input": 0.015, "output": 0.075},
+            "claude-3-5-sonnet-20240620": {"input": 0.003, "output": 0.015},
+            "claude-3-5-sonnet-20241022": {"input": 0.003, "output": 0.015},
+            "claude-3-5-haiku-20241022": {"input": 0.001, "output": 0.005},
+        }
+
+        if model_id in pricing:
+            rates = pricing[model_id]
+            input_cost = (input_tokens / 1000) * rates["input"]
+            output_cost = (output_tokens / 1000) * rates["output"]
+            return input_cost + output_cost
+
+        return None
+
     def generate(self, request: ModelRequest) -> ModelResponse:
-        """Generate response from Claude."""
+        """Generate response from Claude with detailed logging."""
         if not self.session:
             self._setup()
 
@@ -172,6 +259,8 @@ class AnthropicProvider(BaseModelProvider):
         error_detail: Optional[APIErrorDetail] = None
         response_content: str = ""
         usage_data: Optional[Dict[str, int]] = None
+        api_response = None
+        response_data = None
 
         try:
             logger.debug(f"Making request to {self.api_url}")
@@ -181,6 +270,12 @@ class AnthropicProvider(BaseModelProvider):
                 json=payload,
                 timeout=self.config.timeout
             )
+
+            # Try to parse response data for logging
+            try:
+                response_data = api_response.json()
+            except:
+                response_data = {"raw_response": api_response.text}
 
             # Handle specific error codes
             if api_response.status_code == 401:
@@ -194,19 +289,18 @@ class AnthropicProvider(BaseModelProvider):
                 raise ModelAPIRateLimitError("Anthropic API rate limit exceeded")
 
             api_response.raise_for_status()
-            data = api_response.json()
 
             # Parse response
-            if data.get("type") == "error":
-                err_data = data.get("error", {})
+            if response_data.get("type") == "error":
+                err_data = response_data.get("error", {})
                 error_detail = APIErrorDetail(
                     message=err_data.get("message", "Unknown API error"),
                     type=err_data.get("type", "api_error"),
                     code=str(api_response.status_code)
                 )
-            elif data.get("content") and isinstance(data["content"], list):
-                response_content = data["content"][0].get("text", "")
-                usage_data = data.get("usage")
+            elif response_data.get("content") and isinstance(response_data["content"], list):
+                response_content = response_data["content"][0].get("text", "")
+                usage_data = response_data.get("usage")
             else:
                 error_detail = APIErrorDetail(
                     message="Unexpected response structure from Anthropic API",
@@ -232,6 +326,11 @@ class AnthropicProvider(BaseModelProvider):
                 type="unexpected_error"
             )
             logger.exception("Unexpected error in Anthropic provider")
+
+        finally:
+            # Log request and response details
+            if api_response:
+                self._log_request_response(payload, api_response, response_data, error_detail)
 
         latency = time.time() - start_time
 

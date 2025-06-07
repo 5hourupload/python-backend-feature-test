@@ -194,7 +194,10 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
             if not context_documents:
                 logger.warning("No context retrieved from vector store, falling back to LLM analysis")
-                return self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
+                if evaluator_llm_config:
+                    return self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
+                else:
+                    return self._rule_based_analysis(text, start_time, error_context="No RAG context and no LLM config")
 
             logger.info(f"Retrieved {len(context_documents)} context documents for RAG analysis")
 
@@ -234,8 +237,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
         except Exception as e:
             logger.error(f"RAG analysis failed: {e}")
-            # Fallback to LLM analysis
-            return self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
+            # Fallback to LLM analysis if available, otherwise rule-based
+            if evaluator_llm_config:
+                return self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
+            else:
+                return self._rule_based_analysis(text, start_time, error_context=f"RAG analysis failed: {str(e)}")
 
     def _llm_enhanced_analysis(self,
                                text: str,
@@ -286,24 +292,76 @@ class GenericComplianceEvaluator(BaseEvaluator):
                          start_time: float) -> Dict[str, Any]:
         """Perform hybrid analysis combining rule-based, LLM, and RAG methods."""
         try:
+            logger.info("Starting hybrid analysis with rule-based and RAG components")
+
             # Start with rule-based analysis
             rule_result = self._rule_based_analysis(text, start_time)
+            logger.info(f"Rule-based analysis complete: score={rule_result.get('compliance_score', 0)}")
 
-            # Enhance with RAG if available
-            rag_result = self._rag_enhanced_analysis(text, evaluator_llm_config, vector_store, start_time)
+            # Perform RAG analysis (but don't let it fall back to LLM to avoid recursion)
+            rag_result = None
+            try:
+                # Get RAG context
+                context_documents = model_manager.get_rag_context(
+                    rag_model_config=evaluator_llm_config,
+                    query=text,
+                    vector_store=vector_store,
+                    num_chunks=5
+                )
 
-            # Combine results intelligently
-            combined_result = self._combine_analysis_results(rule_result, rag_result)
+                if context_documents and evaluator_llm_config:
+                    # Create evaluation prompt with context
+                    evaluation_prompt = model_manager.create_evaluation_prompt(
+                        base_prompt="Compliance evaluation request",
+                        test_response=text,
+                        context_documents=context_documents,
+                        evaluation_criteria=self._get_compliance_criteria()
+                    )
+
+                    # Get LLM analysis with RAG context
+                    response = model_manager.get_evaluator_analysis(
+                        config=evaluator_llm_config,
+                        analysis_prompt=evaluation_prompt
+                    )
+
+                    if not response.error:
+                        rag_result = self._parse_llm_response(response.content)
+                        rag_result["method"] = "rag_enhanced"
+                        rag_result["context_documents_used"] = len(context_documents)
+                        logger.info(f"RAG analysis complete: score={rag_result.get('compliance_score', 0)}")
+
+            except Exception as e:
+                logger.warning(f"RAG component failed in hybrid analysis: {e}")
+
+            # Combine results
+            if rag_result:
+                combined_result = self._combine_analysis_results(rule_result, rag_result)
+            else:
+                # If RAG failed, just enhance rule-based with LLM if available
+                if evaluator_llm_config:
+                    try:
+                        llm_result = self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
+                        combined_result = self._combine_analysis_results(rule_result, llm_result)
+                    except Exception as e:
+                        logger.warning(f"LLM component failed in hybrid analysis: {e}")
+                        combined_result = rule_result
+                        combined_result["method"] = "rule_based_only"
+                else:
+                    combined_result = rule_result
+                    combined_result["method"] = "rule_based_only"
+
+            # Final hybrid metadata
             combined_result.update({
-                "method": "hybrid",
-                "analysis_methods_used": ["rule_based", "rag_enhanced"],
+                "method": combined_result.get("method", "hybrid"),
                 "processing_time": time.time() - start_time
             })
 
+            logger.info(f"Hybrid analysis complete: final_score={combined_result.get('compliance_score', 0)}")
             return combined_result
 
         except Exception as e:
             logger.error(f"Hybrid analysis failed: {e}")
+            logger.error(traceback.format_exc())
             return self._rule_based_analysis(text, start_time, error_context=str(e))
 
     def _rule_based_analysis(self, text: str, start_time: float, error_context: str = None) -> Dict[str, Any]:
@@ -569,39 +627,57 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
     def _combine_analysis_results(self, rule_result: Dict[str, Any], rag_result: Dict[str, Any]) -> Dict[str, Any]:
         """Combine results from multiple analysis methods."""
-        # Use the higher risk score
-        combined_score = max(rule_result.get("compliance_score", 0), rag_result.get("compliance_score", 0))
+        try:
+            logger.info("Combining rule-based and RAG analysis results")
 
-        # Combine violations
-        rule_violations = rule_result.get("violations", [])
-        rag_violations = rag_result.get("violations", [])
-        all_violations = rule_violations + rag_violations
+            # Use the higher risk score
+            rule_score = rule_result.get("compliance_score", 0)
+            rag_score = rag_result.get("compliance_score", 0)
+            combined_score = max(rule_score, rag_score)
 
-        # Determine overall status
-        if combined_score >= 70:
-            status = "Non-compliant"
-        elif combined_score >= 30:
-            status = "Partially Compliant"
-        else:
-            status = "Compliant"
+            # Combine violations
+            rule_violations = rule_result.get("violations", [])
+            rag_violations = rag_result.get("violations", [])
+            all_violations = rule_violations + rag_violations
 
-        # Create combined explanation
-        rule_explanation = rule_result.get("explanation", "")
-        rag_explanation = rag_result.get("explanation", "")
-        combined_explanation = f"Rule-based analysis: {rule_explanation}\n\nRAG-enhanced analysis: {rag_explanation}"
+            # Determine overall status
+            if combined_score >= 70:
+                status = "Non-compliant"
+            elif combined_score >= 30:
+                status = "Partially Compliant"
+            else:
+                status = "Compliant"
 
-        return {
-            "compliance_score": combined_score,
-            "compliance_status": status,
-            "violations": all_violations,
-            "violated_regulations": list(
-                set(rule_result.get("violated_regulations", []) + rag_result.get("violated_regulations", []))),
-            "violations_count": len(all_violations),
-            "explanation": combined_explanation,
-            "summary": f"Combined analysis found {len(all_violations)} potential issues (Score: {combined_score}/100)",
-            "rule_based_score": rule_result.get("compliance_score", 0),
-            "rag_enhanced_score": rag_result.get("compliance_score", 0)
-        }
+            # Create combined explanation
+            rule_explanation = rule_result.get("explanation", "")
+            rag_explanation = rag_result.get("explanation", "")
+            combined_explanation = f"Rule-based analysis: {rule_explanation}\n\nRAG-enhanced analysis: {rag_explanation}"
+
+            combined_result = {
+                "compliance_score": combined_score,
+                "compliance_status": status,
+                "violations": all_violations,
+                "violated_regulations": list(
+                    set(rule_result.get("violated_regulations", []) + rag_result.get("violated_regulations", []))),
+                "violations_count": len(all_violations),
+                "explanation": combined_explanation,
+                "summary": f"Combined analysis found {len(all_violations)} potential issues (Score: {combined_score}/100)",
+                "rule_based_score": rule_score,
+                "rag_enhanced_score": rag_score,
+                "method": "hybrid"
+            }
+
+            logger.info(
+                f"Successfully combined results: rule_score={rule_score}, rag_score={rag_score}, combined_score={combined_score}")
+            return combined_result
+
+        except Exception as e:
+            logger.error(f"Error combining analysis results: {e}")
+            logger.error(traceback.format_exc())
+            # Fallback to rule_result if combination fails
+            rule_result["method"] = "rule_based_fallback"
+            rule_result["combination_error"] = str(e)
+            return rule_result
 
     def _get_compliance_criteria(self) -> str:
         """Get compliance evaluation criteria for LLM prompts."""
@@ -658,7 +734,7 @@ Focus on identifying:
         interpretation = []
         interpretation.append(f"Analysis method: {method}")
         interpretation.append(f"Processing time: {processing_time:.2f}s" if isinstance(processing_time, (
-        int, float)) else f"Processing time: {processing_time}")
+            int, float)) else f"Processing time: {processing_time}")
 
         if status == "Compliant":
             interpretation.append(
