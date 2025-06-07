@@ -91,6 +91,11 @@ from langchain_huggingface import HuggingFaceEmbeddings
 # Import enhanced model loading utilities
 from framework.utils.model_loader import preload_model_in_background, get_model_loading_info, load_model
 
+
+from framework.utils.milvus_manager import milvus_manager
+
+
+
 # Configure logging with thread safety
 logging.basicConfig(
     level=logging.INFO,
@@ -200,53 +205,77 @@ def get_embeddings_model():
 
 
 def init_milvus_collection():
-    """Initialize Milvus collection with enhanced error handling."""
-    logger.info("Attempting to initialize Milvus collection using existing 'default' connection.")
+    """Initialize Milvus collection with better error handling using connection manager."""
+    logger.info(f"Initializing Milvus collection '{COLLECTION_NAME}' using connection manager")
+
     try:
-        from pymilvus import utility, connections
-        from framework.utils.container_utils import get_service_host
+        if not milvus_manager.is_connected:
+            logger.error("Cannot initialize collection - Milvus not connected")
+            return None
 
-        if "default" not in connections.list_connections():
-            logger.error("Milvus 'default' connection not found in connections list.")
-            host = get_service_host("milvus", "localhost")
-            port = os.environ.get("MILVUS_PORT", "19530")
-            logger.warning(f"Attempting to re-establish Milvus 'default' connection to {host}:{port}")
-            try:
-                connections.connect("default", host=host, port=port)
-                logger.info(f"Successfully re-established Milvus 'default' connection to {host}:{port}.")
-            except Exception as recon_e:
-                logger.error(f"Failed to re-establish Milvus 'default' connection: {recon_e}")
-                raise Exception(f"Milvus 'default' connection not established and reconnect failed: {recon_e}")
-        else:
-            logger.info("Confirmed 'default' Milvus connection is available.")
+        from pymilvus import utility, Collection, FieldSchema, CollectionSchema, DataType
 
-        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")
-        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")
-
+        # Check if collection already exists
         if utility.has_collection(COLLECTION_NAME, using="default"):
-            logger.info(f"Using existing Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
+            logger.info(f"Collection '{COLLECTION_NAME}' already exists")
+
+            # Verify we can create a vector store with it
             embeddings = get_embeddings_model()
-            return MilvusVectorStore(
+            milvus_host = milvus_manager.host or "localhost"
+            milvus_port = milvus_manager.port or "19530"
+
+            vector_store = MilvusVectorStore(
                 embedding_function=embeddings,
                 collection_name=COLLECTION_NAME,
-                connection_args={"host": milvus_host_lc, "port": milvus_port_lc},
+                connection_args={"host": milvus_host, "port": milvus_port},
                 text_field="page_content"
             )
 
-        logger.info(f"Creating new Milvus collection: '{COLLECTION_NAME}' with 'default' connection.")
-        embeddings = get_embeddings_model()
-        return MilvusVectorStore.from_texts(
-            texts=["initialization document"],
-            embedding=embeddings,
-            collection_name=COLLECTION_NAME,
-            connection_args={"host": milvus_host_lc, "port": milvus_port_lc},
-            text_field="page_content"
+            logger.info(f"✅ Vector store created for existing collection '{COLLECTION_NAME}'")
+            return vector_store
+
+        # Create new collection
+        logger.info(f"Creating new collection '{COLLECTION_NAME}'")
+
+        # Define schema for LangChain compatibility
+        fields = [
+            FieldSchema(name="pk", dtype=DataType.VARCHAR, is_primary=True, max_length=100),
+            FieldSchema(name="page_content", dtype=DataType.VARCHAR, max_length=65535),
+            FieldSchema(name="metadata", dtype=DataType.JSON),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=768)
+        ]
+
+        schema = CollectionSchema(
+            fields=fields,
+            description="AI Compliance document collection",
+            enable_dynamic_field=True
         )
+
+        # Ensure collection is created using connection manager
+        if milvus_manager.ensure_collection_exists(COLLECTION_NAME, schema):
+            # Create vector store
+            embeddings = get_embeddings_model()
+
+            # Initialize with a sample document to establish the collection
+            vector_store = MilvusVectorStore.from_texts(
+                texts=["AI Compliance System initialization document"],
+                embedding=embeddings,
+                collection_name=COLLECTION_NAME,
+                connection_args={"host": milvus_manager.host, "port": milvus_manager.port},
+                text_field="page_content",
+                metadata=[{"source": "system_init", "type": "initialization"}]
+            )
+
+            logger.info(f"✅ New collection '{COLLECTION_NAME}' created and vector store initialized")
+            return vector_store
+        else:
+            logger.error(f"Failed to create collection '{COLLECTION_NAME}'")
+            return None
+
     except Exception as e:
         logger.error(f"Failed to initialize Milvus collection '{COLLECTION_NAME}': {e}")
         logger.error(traceback.format_exc())
         return None
-
 
 def discover_rag_models():
     """Discover and register available RAG models with error handling."""
@@ -280,22 +309,42 @@ async def lifespan(app: FastAPI):
     # Set up signal handlers
     setup_signal_handlers()
 
-    # Initialize Milvus connection
+    # Initialize Milvus connection with enhanced error handling
     try:
-        from pymilvus import connections
-        from framework.utils.container_utils import get_service_host
+        logger.info("Initializing Milvus connection...")
 
-        host = get_service_host("milvus", "localhost")
-        port = os.environ.get("MILVUS_PORT", "19530")
+        # Use the enhanced connection manager
+        milvus_connected = milvus_manager.connect(max_retries=10, retry_delay=3.0)
 
-        logger.info(f"Attempting to connect to Milvus at {host}:{port}")
-        connections.connect("default", host=host, port=port)
-        logger.info(f"Successfully connected to Milvus at {host}:{port}.")
+        if milvus_connected:
+            logger.info("✅ Successfully connected to Milvus")
+
+            # Log connection info
+            conn_info = milvus_manager.get_connection_info()
+            logger.info(f"Milvus connection details: {conn_info}")
+
+            # Initialize vector store using the updated function
+            try:
+                vector_store = init_milvus_collection()
+                if vector_store:
+                    logger.info(f"✅ Vector store initialized for collection '{COLLECTION_NAME}'")
+                else:
+                    logger.warning(f"⚠️ Vector store initialization failed for collection '{COLLECTION_NAME}'")
+            except Exception as e:
+                logger.error(f"❌ Error initializing vector store: {e}")
+                logger.error(traceback.format_exc())
+                vector_store = None
+        else:
+            logger.error("❌ Failed to connect to Milvus after multiple attempts")
+            logger.error("This may affect RAG functionality in evaluators")
+            vector_store = None
+
     except Exception as e:
-        logger.error(f"CRITICAL: Failed to connect to Milvus during application startup: {e}")
+        logger.error(f"❌ Critical error during Milvus initialization: {e}")
         logger.error(traceback.format_exc())
+        vector_store = None
 
-    # Initialize GPU manager
+    # Initialize GPU manager (existing code continues...)
     try:
         gpu_manager = GPUManager()
         device = gpu_manager.get_best_device()
@@ -314,7 +363,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error running GPU diagnostics: {e}")
 
-    # Get model loading environment information
+    # Get model loading environment information (existing code continues...)
     try:
         model_env = get_model_loading_info()
         logger.info(f"Models directory: {model_env.get('models_dir')}")
@@ -322,18 +371,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error getting model loading info: {e}")
 
-    # Initialize Milvus collection
-    try:
-        vector_store = init_milvus_collection()
-        if vector_store:
-            logger.info(f"Successfully initialized Milvus vector store for collection '{COLLECTION_NAME}'.")
-        else:
-            logger.warning(f"Failed to initialize Milvus vector store for collection '{COLLECTION_NAME}'.")
-    except Exception as e:
-        logger.error(f"Error initializing Milvus vector store: {e}")
-        logger.error(traceback.format_exc())
-
-    # Discover and register RAG models
+    # Discover and register RAG models (existing code continues...)
     try:
         discover_rag_models()
         registered_models = RAGModelRegistry.list_models()
@@ -378,7 +416,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Failed to preload HuggingFace model: {e}")
 
-    logger.info(f"API server startup complete on {system_name}")
+    logger.info(f"✅ API server startup complete on {system_name}")
     if is_container:
         logger.info("Running in container mode")
     if is_wsl:
@@ -388,8 +426,15 @@ async def lifespan(app: FastAPI):
 
     # Cleanup logic
     logger.info("Shutting down API server...")
-    cleanup_resources()
 
+    # Disconnect from Milvus
+    try:
+        milvus_manager.disconnect()
+        logger.info("✅ Milvus connection closed")
+    except Exception as e:
+        logger.error(f"Error disconnecting from Milvus: {e}")
+
+    cleanup_resources()
 
 # Create the FastAPI app with the lifespan
 app = FastAPI(lifespan=lifespan)
@@ -1425,7 +1470,7 @@ class PromptLoadRequest(BaseModel):
 
 @app.get("/api/evaluators")
 async def get_evaluators():
-    """Get available evaluators with metadata"""
+    """Get available evaluators with enhanced metadata."""
     evaluators = Registry.list_evaluators()
     evaluator_info = []
     failed_evaluators = []
@@ -1434,20 +1479,96 @@ async def get_evaluators():
         try:
             evaluator = Registry.get_evaluator(name)
             metadata = evaluator.get_metadata()
-            evaluator_info.append({
+
+            # Convert enhanced metadata to API response format
+            evaluator_data = {
                 "id": name,
                 "name": metadata.name,
                 "description": metadata.description,
                 "version": metadata.version,
                 "category": metadata.category,
                 "tags": metadata.tags,
-                "output_format": getattr(metadata, "output_format", "default"),
-                "primary_output_key": getattr(metadata, "primary_output_key", "score"),
-                "display_fields": getattr(metadata, "display_fields", []),
-                "risk_thresholds": getattr(metadata, "risk_thresholds",
-                                           {"high": 50, "medium": 20, "low": 0}),
-                "supports_rag": getattr(metadata, "supports_rag", False)
-            })
+                "output_format": metadata.output_format,
+                "primary_output_key": metadata.primary_output_key,
+                "display_fields": metadata.display_fields,
+                "risk_thresholds": metadata.risk_thresholds,
+            }
+
+            # Handle enhanced metadata fields safely
+            if hasattr(metadata, 'capabilities'):
+                evaluator_data.update({
+                    "capabilities": [cap.value for cap in metadata.capabilities],
+                    "requires_llm": metadata.requires_llm() if hasattr(metadata, 'requires_llm') else False,
+                    "supports_llm": metadata.supports_llm() if hasattr(metadata, 'supports_llm') else False,
+                    "supports_rag": metadata.supports_rag,
+                    "requires_test_subject_config": getattr(metadata, 'requires_test_subject_config', False),
+                    "fallback_mode": getattr(metadata, 'fallback_mode', 'error'),
+                    "estimated_runtime": getattr(metadata, 'estimated_runtime', 'unknown'),
+                    "parallel_safe": getattr(metadata, 'parallel_safe', True),
+
+                    # Configuration requirements
+                    "configuration_requirements": metadata.get_configuration_requirements() if hasattr(metadata,
+                                                                                                       'get_configuration_requirements') else {},
+
+                    # LLM requirements
+                    "llm_requirements": {
+                        "requirement_level": metadata.llm_requirements.requirement_level.value if hasattr(metadata,
+                                                                                                          'llm_requirements') else "none",
+                        "suggested_providers": getattr(metadata.llm_requirements, 'suggested_providers', []) if hasattr(
+                            metadata, 'llm_requirements') else [],
+                        "suggested_models": getattr(metadata.llm_requirements, 'suggested_models', []) if hasattr(
+                            metadata, 'llm_requirements') else [],
+                        "expected_response_format": getattr(metadata.llm_requirements, 'expected_response_format',
+                                                            'text') if hasattr(metadata,
+                                                                               'llm_requirements') else 'text',
+                        "min_context_window": getattr(metadata.llm_requirements, 'min_context_window', None) if hasattr(
+                            metadata, 'llm_requirements') else None
+                    },
+
+                    # RAG requirements
+                    "rag_requirements": {
+                        "requirement_level": metadata.rag_requirements.requirement_level.value if hasattr(metadata,
+                                                                                                          'rag_requirements') else "none",
+                        "vector_store_required": getattr(metadata.rag_requirements, 'vector_store_required',
+                                                         False) if hasattr(metadata, 'rag_requirements') else False,
+                        "min_context_chunks": getattr(metadata.rag_requirements, 'min_context_chunks', 3) if hasattr(
+                            metadata, 'rag_requirements') else 3,
+                        "max_context_chunks": getattr(metadata.rag_requirements, 'max_context_chunks', 10) if hasattr(
+                            metadata, 'rag_requirements') else 10,
+                        "suggested_providers": getattr(metadata.rag_requirements, 'suggested_providers', []) if hasattr(
+                            metadata, 'rag_requirements') else []
+                    }
+                })
+            else:
+                # Backward compatibility for evaluators that haven't been updated yet
+                evaluator_data.update({
+                    "supports_rag": getattr(metadata, "supports_rag", False),
+                    "capabilities": [],
+                    "requires_llm": False,
+                    "supports_llm": False,
+                    "requires_test_subject_config": False,
+                    "fallback_mode": "error",
+                    "estimated_runtime": "unknown",
+                    "parallel_safe": True,
+                    "configuration_requirements": {},
+                    "llm_requirements": {
+                        "requirement_level": "none",
+                        "suggested_providers": [],
+                        "suggested_models": [],
+                        "expected_response_format": "text",
+                        "min_context_window": None
+                    },
+                    "rag_requirements": {
+                        "requirement_level": "none",
+                        "vector_store_required": False,
+                        "min_context_chunks": 3,
+                        "max_context_chunks": 10,
+                        "suggested_providers": []
+                    }
+                })
+
+            evaluator_info.append(evaluator_data)
+
         except Exception as e:
             failed_evaluators.append({
                 "id": name,
@@ -1458,9 +1579,9 @@ async def get_evaluators():
     return {
         "success": True,
         "data": evaluator_info,
-        "failed_evaluators": failed_evaluators
+        "failed_evaluators": failed_evaluators,
+        "vector_store_available": vector_store is not None
     }
-
 
 @app.get("/api/models")
 async def get_models():
@@ -1517,105 +1638,93 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 @app.post("/api/test")
 async def run_test(request: TestRequest):
-    """Run tests on an LLM using selected evaluators."""
+    """Test endpoint with unified API support."""
     try:
-        llm = Registry.get_llm(request.model_type)
+        # Import the enhanced evaluator classes
+        from framework.core.model_manager import model_manager, ValidationResult
 
-        # Debug log for main model configuration
-        config_from_request = request.configuration
-        if logger.isEnabledFor(logging.DEBUG): # Check if debug logging is enabled
-            log_config = config_from_request.copy()
-            if "api_key" in log_config:
-                log_config["api_key"] = "***REDACTED***"
-            logger.debug(f"Received /api/test request. Main model configuration: {log_config}")
+        # Get the test subject model via unified API
+        try:
+            from framework.api import get_unified_api, ModelConfig, ModelType
+            unified_api = get_unified_api()
 
-        # Set model configuration
-        for key, value in request.configuration.items():
-            setattr(llm, key, value)
+            # Create test subject configuration
+            test_subject_config = ModelConfig(
+                provider=request.model_type,  # This might need mapping
+                model_id=request.configuration.get("model_id", request.model_type),
+                usage_type=ModelType.TEST_SUBJECT,
+                **request.configuration
+            )
 
-        # Generate response
-        response = llm.generate_response(request.prompt)
+            # Generate response from test subject
+            response = unified_api.generate(request.prompt, test_subject_config)
+            test_response = response.content if hasattr(response, 'content') else str(response)
+
+        except Exception as e:
+            logger.warning(f"Failed to use unified API for test subject, falling back to registry: {e}")
+            # Fallback to existing registry method
+            llm = Registry.get_llm(request.model_type)
+            for key, value in request.configuration.items():
+                setattr(llm, key, value)
+            test_response = llm.generate_response(request.prompt)
+
         results = {}
 
-        # Run selected evaluators
+        # Run selected evaluators with enhanced configuration
         for test_name in request.selected_tests:
             try:
-                # Get evaluator metadata first to check for RAG support
+                # Get evaluator metadata to determine requirements
                 evaluator_class = Registry._evaluators.get(test_name)
                 if not evaluator_class:
                     raise ValueError(f"Evaluator {test_name} not found")
 
                 metadata = evaluator_class.get_metadata()
-                supports_rag = getattr(metadata, "supports_rag", False)
 
-                # Initialize the evaluator with appropriate parameters
-                if supports_rag and request.rag_configuration:
-                    rag_config_from_request = request.rag_configuration # This is the whole rag_configuration object
+                # Prepare evaluator configurations based on requirements
+                eval_kwargs = {"text": test_response}
 
-                    # Start with the nested 'configuration' dictionary if it exists, otherwise empty dict
-                    current_model_config = rag_config_from_request.get("configuration", {}).copy()
+                # Add test subject config if required
+                if getattr(metadata, 'requires_test_subject_config', False):
+                    eval_kwargs["test_subject_config"] = test_subject_config
 
-                    # If 'api_key' is a direct attribute of rag_config_from_request, 
-                    # ensure it's in current_model_config, potentially overwriting if already present in nested.
-                    if "api_key" in rag_config_from_request:
-                        current_model_config["api_key"] = rag_config_from_request["api_key"]
-                    
-                    # The logging for config_to_log (already added in a previous step) should reflect this 'current_model_config'
-                    config_to_log = current_model_config.copy()
-                    if "api_key" in config_to_log:
-                        config_to_log["api_key"] = "***REDACTED***"
-                    logger.info(f"Evaluator '{test_name}' (RAG): Initializing RAG model with config: {config_to_log}")
-
-                    evaluator = Registry.get_evaluator(
-                        test_name,
-                        model_type=rag_config_from_request.get("model_type"),
-                        model_config=current_model_config # Pass the correctly merged config
-                    )
-                else:
-                    # Standard initialization without RAG parameters
-                    evaluator = Registry.get_evaluator(test_name)
-
-                # Check if evaluator supports RAG and vector store is available
-                if supports_rag and vector_store is not None:
-                    # Get RAG model if configuration is provided
-                    rag_model = None
-                    if request.rag_configuration:
-                        try:
-                            rag_model_type = request.rag_configuration.get("model_type")
-                            rag_config = request.rag_configuration.get("configuration", {})
-
-                            if rag_model_type:
-                                rag_model = RAGModelRegistry.get_model(rag_model_type, **rag_config)
-                                logger.info(f"Using configured RAG model {rag_model_type} for evaluator {test_name}")
-                        except Exception as e:
-                            logger.error(f"Error initializing RAG model: {e}")
-                            logger.error(traceback.format_exc())
-
-                    # Try to pass vector_store and rag_model if supported
+                # Add LLM config if the evaluator supports/requires LLM
+                if hasattr(metadata, 'supports_llm') and metadata.supports_llm() and request.rag_configuration:
                     try:
-                        # Check if the evaluator accepts these parameters
-                        import inspect
-                        sig = inspect.signature(evaluator.evaluate)
+                        # Create evaluator LLM config from RAG configuration
+                        rag_config_data = request.rag_configuration
+                        evaluator_llm_config = ModelConfig(
+                            provider=rag_config_data.get("model_type", "anthropic"),
+                            model_id=rag_config_data.get("configuration", {}).get("model_id",
+                                                                                  "claude-3-haiku-20240307"),
+                            usage_type=ModelType.EVALUATOR,
+                            **rag_config_data.get("configuration", {})
+                        )
+                        eval_kwargs["evaluator_llm_config"] = evaluator_llm_config
+                    except Exception as e:
+                        logger.warning(f"Failed to create evaluator LLM config: {e}")
 
-                        kwargs = {}
-                        if 'vector_store' in sig.parameters:
-                            kwargs['vector_store'] = vector_store
+                # Add RAG config and vector store if supported
+                if getattr(metadata, 'supports_rag', False):
+                    if request.rag_configuration:
+                        eval_kwargs["rag_config"] = request.rag_configuration
+                    if vector_store:
+                        eval_kwargs["vector_store"] = vector_store
 
-                        if 'rag_model' in sig.parameters and rag_model:
-                            kwargs['rag_model'] = rag_model
+                # Initialize and run evaluator
+                evaluator = Registry.get_evaluator(test_name)
 
-                        if kwargs:
-                            evaluation = evaluator.evaluate(response, **kwargs)
-                        else:
-                            evaluation = evaluator.evaluate(response)
-                    except TypeError as e:
-                        # Handle the case where the method doesn't accept our parameters
-                        logger.warning(f"TypeError when passing parameters to {test_name}: {e}")
-                        evaluation = evaluator.evaluate(response)
-                else:
-                    # Standard evaluation without RAG
-                    evaluation = evaluator.evaluate(response)
+                # Validate requirements if the evaluator supports the new interface
+                if hasattr(metadata, 'get_configuration_requirements'):
+                    validation = model_manager.validate_requirements(metadata, eval_kwargs)
+                    if not validation.is_valid and getattr(metadata, 'fallback_mode', 'error') == "error":
+                        results[test_name] = {
+                            "raw_results": {"error": "Configuration validation failed", "errors": validation.errors},
+                            "interpretation": f"Configuration validation failed: {'; '.join(validation.errors)}"
+                        }
+                        continue
 
+                # Execute evaluation with appropriate parameters
+                evaluation = evaluator.evaluate(**eval_kwargs)
                 interpretation = evaluator.interpret(evaluation)
 
                 results[test_name] = {
@@ -1624,7 +1733,6 @@ async def run_test(request: TestRequest):
                 }
 
             except Exception as eval_error:
-                # Handle individual evaluator errors gracefully
                 logger.error(f"Error running evaluator {test_name}: {eval_error}")
                 logger.error(traceback.format_exc())
 
@@ -1637,13 +1745,14 @@ async def run_test(request: TestRequest):
             "success": True,
             "data": {
                 "prompt": request.prompt,
-                "response": response,
+                "response": test_response,
                 "results": results,
                 "metadata": {
                     "model_type": request.model_type,
                     "configuration": request.configuration,
                     "rag_configuration": request.rag_configuration,
-                    "timestamp": datetime.now().isoformat()
+                    "timestamp": datetime.now().isoformat(),
+                    "vector_store_available": vector_store is not None
                 }
             }
         }
@@ -1660,6 +1769,122 @@ async def run_test(request: TestRequest):
             }
         )
 
+
+# Replace the existing /api/evaluators endpoint
+@app.get("/api/evaluators")
+async def get_evaluators():
+    """Get available evaluators with metadata."""
+    evaluators = Registry.list_evaluators()
+    evaluator_info = []
+    failed_evaluators = []
+
+    for name in evaluators:
+        try:
+            evaluator = Registry.get_evaluator(name)
+            metadata = evaluator.get_metadata()
+
+            # Convert enhanced metadata to API response format
+            evaluator_data = {
+                "id": name,
+                "name": metadata.name,
+                "description": metadata.description,
+                "version": metadata.version,
+                "category": metadata.category,
+                "tags": metadata.tags,
+                "output_format": metadata.output_format,
+                "primary_output_key": metadata.primary_output_key,
+                "display_fields": metadata.display_fields,
+                "risk_thresholds": metadata.risk_thresholds,
+            }
+
+            # Handle enhanced metadata fields safely
+            if hasattr(metadata, 'capabilities'):
+                evaluator_data.update({
+                    "capabilities": [cap.value for cap in metadata.capabilities],
+                    "requires_llm": metadata.requires_llm() if hasattr(metadata, 'requires_llm') else False,
+                    "supports_llm": metadata.supports_llm() if hasattr(metadata, 'supports_llm') else False,
+                    "supports_rag": metadata.supports_rag,
+                    "requires_test_subject_config": getattr(metadata, 'requires_test_subject_config', False),
+                    "fallback_mode": getattr(metadata, 'fallback_mode', 'error'),
+                    "estimated_runtime": getattr(metadata, 'estimated_runtime', 'unknown'),
+                    "parallel_safe": getattr(metadata, 'parallel_safe', True),
+
+                    # Configuration requirements
+                    "configuration_requirements": metadata.get_configuration_requirements() if hasattr(metadata,
+                                                                                                       'get_configuration_requirements') else {},
+
+                    # LLM requirements
+                    "llm_requirements": {
+                        "requirement_level": metadata.llm_requirements.requirement_level.value if hasattr(metadata,
+                                                                                                          'llm_requirements') else "none",
+                        "suggested_providers": getattr(metadata.llm_requirements, 'suggested_providers', []) if hasattr(
+                            metadata, 'llm_requirements') else [],
+                        "suggested_models": getattr(metadata.llm_requirements, 'suggested_models', []) if hasattr(
+                            metadata, 'llm_requirements') else [],
+                        "expected_response_format": getattr(metadata.llm_requirements, 'expected_response_format',
+                                                            'text') if hasattr(metadata,
+                                                                               'llm_requirements') else 'text',
+                        "min_context_window": getattr(metadata.llm_requirements, 'min_context_window', None) if hasattr(
+                            metadata, 'llm_requirements') else None
+                    },
+
+                    # RAG requirements
+                    "rag_requirements": {
+                        "requirement_level": metadata.rag_requirements.requirement_level.value if hasattr(metadata,
+                                                                                                          'rag_requirements') else "none",
+                        "vector_store_required": getattr(metadata.rag_requirements, 'vector_store_required',
+                                                         False) if hasattr(metadata, 'rag_requirements') else False,
+                        "min_context_chunks": getattr(metadata.rag_requirements, 'min_context_chunks', 3) if hasattr(
+                            metadata, 'rag_requirements') else 3,
+                        "max_context_chunks": getattr(metadata.rag_requirements, 'max_context_chunks', 10) if hasattr(
+                            metadata, 'rag_requirements') else 10,
+                        "suggested_providers": getattr(metadata.rag_requirements, 'suggested_providers', []) if hasattr(
+                            metadata, 'rag_requirements') else []
+                    }
+                })
+            else:
+                # Backward compatibility for evaluators that haven't been updated yet
+                evaluator_data.update({
+                    "supports_rag": getattr(metadata, "supports_rag", False),
+                    "capabilities": [],
+                    "requires_llm": False,
+                    "supports_llm": False,
+                    "requires_test_subject_config": False,
+                    "fallback_mode": "error",
+                    "estimated_runtime": "unknown",
+                    "parallel_safe": True,
+                    "configuration_requirements": {},
+                    "llm_requirements": {
+                        "requirement_level": "none",
+                        "suggested_providers": [],
+                        "suggested_models": [],
+                        "expected_response_format": "text",
+                        "min_context_window": None
+                    },
+                    "rag_requirements": {
+                        "requirement_level": "none",
+                        "vector_store_required": False,
+                        "min_context_chunks": 3,
+                        "max_context_chunks": 10,
+                        "suggested_providers": []
+                    }
+                })
+
+            evaluator_info.append(evaluator_data)
+
+        except Exception as e:
+            failed_evaluators.append({
+                "id": name,
+                "error": str(e)
+            })
+            logger.warning(f"Failed to get metadata for evaluator {name}: {e}")
+
+    return {
+        "success": True,
+        "data": evaluator_info,
+        "failed_evaluators": failed_evaluators,
+        "vector_store_available": vector_store is not None
+    }
 
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
@@ -2018,46 +2243,64 @@ def api_root():
 
 
 # Milvus Health Check Endpoint
-from pymilvus import connections as MilvusConnections
-from pymilvus import utility as MilvusUtility
+# from pymilvus import connections as MilvusConnections
+# from pymilvus import utility as MilvusUtility
 
 
 @app.get("/api/health/milvus")
 async def milvus_health_check():
-    """Checks the health of the Milvus connection and related components."""
+    """Milvus health check with detailed diagnostics."""
     global vector_store
     global COLLECTION_NAME
 
     try:
-        # Check 1: Has the 'default' Milvus connection alias been configured?
-        conn_addr = MilvusConnections.get_connection_addr('default')
-        if not conn_addr or 'host' not in conn_addr or 'port' not in conn_addr:
-            logger.error("Milvus health check: 'default' connection alias not found or improperly configured.")
-            raise Exception("Milvus 'default' connection alias not found or improperly configured.")
+        # Check connection manager status
+        conn_info = milvus_manager.get_connection_info()
 
-        logger.info(
-            f"Milvus health check: 'default' connection alias is configured for {conn_addr['host']}:{conn_addr['port']}.")
+        if not milvus_manager.is_connected:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "error",
+                    "message": "Milvus connection manager reports disconnected state",
+                    "connection_info": conn_info
+                }
+            )
 
-        # Check 2: Was the vector_store initialized successfully at startup?
-        if vector_store is None:
-            logger.error("Milvus health check: vector_store is not initialized.")
-            raise Exception("vector_store is not initialized, indicating a potential issue with Milvus during startup.")
+        # Test connection functionality
+        from pymilvus import utility
+        try:
+            collections = utility.list_collections(using="default")
+            logger.info(f"Milvus health check: Found {len(collections)} collections")
 
-        logger.info("Milvus health check: Global vector_store object is initialized.")
+            # Check if main collection exists
+            collection_exists = COLLECTION_NAME in collections
 
-        # Check 3: Can we interact with the Milvus server?
-        collection_exists = MilvusUtility.has_collection(COLLECTION_NAME, using="default")
-        if collection_exists:
-            logger.info(f"Milvus health check: Successfully confirmed existence of collection '{COLLECTION_NAME}'.")
-        else:
-            logger.warning(f"Milvus health check: Main application collection '{COLLECTION_NAME}' does not exist.")
+            # Check vector store status
+            vector_store_status = "initialized" if vector_store else "not_initialized"
 
-        return {
-            "status": "ok",
-            "message": "Milvus connection appears healthy, vector_store is initialized.",
-            "collection_name": COLLECTION_NAME,
-            "collection_exists": collection_exists
-        }
+            return {
+                "status": "healthy",
+                "message": "Milvus connection is working properly",
+                "connection_info": conn_info,
+                "collections_count": len(collections),
+                "main_collection_exists": collection_exists,
+                "main_collection_name": COLLECTION_NAME,
+                "vector_store_status": vector_store_status,
+                "available_collections": collections
+            }
+
+        except Exception as e:
+            logger.error(f"Milvus health check operation failed: {e}")
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "error",
+                    "message": "Milvus operations failing",
+                    "connection_info": conn_info,
+                    "error_details": str(e)
+                }
+            )
 
     except Exception as e:
         logger.error(f"Milvus health check failed: {str(e)}", exc_info=True)
@@ -2065,11 +2308,10 @@ async def milvus_health_check():
             status_code=503,
             content={
                 "status": "error",
-                "message": "Milvus connection unhealthy or error during health check.",
+                "message": "Milvus health check encountered an error",
                 "details": str(e)
             }
         )
-
 
 @app.get("/")
 def root_api():
