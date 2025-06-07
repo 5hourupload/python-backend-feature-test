@@ -40,6 +40,8 @@ def setup_signal_handlers():
 
 def cleanup_resources():
     """Clean up resources to prevent memory leaks."""
+    global _thread_pool
+
     try:
         # Force garbage collection
         gc.collect()
@@ -54,9 +56,11 @@ def cleanup_resources():
             pass
 
         # Clean up thread pools
-        global _thread_pool
-        if _thread_pool:
-            _thread_pool.shutdown(wait=False)
+        if _thread_pool is not None:
+            with _thread_pool_lock:
+                if _thread_pool is not None:
+                    _thread_pool.shutdown(wait=False)
+                    _thread_pool = None
 
         logging.info("Resources cleaned up")
     except Exception as e:
@@ -157,7 +161,22 @@ from framework.utils.prompts import load_prompts, PromptCollection
 from framework.api import get_unified_api, ModelConfig, ModelType
 
 # Create a thread pool executor with limited workers to prevent memory issues
-_thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="api-worker")
+_thread_pool = None
+_thread_pool_lock = threading.Lock()
+
+
+def get_thread_pool():
+    """Get or create the thread pool."""
+    global _thread_pool
+    if _thread_pool is None:
+        with _thread_pool_lock:
+            if _thread_pool is None:
+                _thread_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix="api-worker"
+                )
+    return _thread_pool
+
 
 # Initialize embeddings model with LangChain
 embeddings_model = None
@@ -450,6 +469,7 @@ class RagQuery(BaseModel):
     text: str
     model_type: Optional[str] = None
     configuration: Optional[Dict[str, Any]] = None
+    api_key: Optional[str] = None
 
 
 # Milvus Document Management Models
@@ -516,6 +536,8 @@ def cleanup_old_results():
             _rag_results_store.pop(key, None)
 
 
+# In api_server.py - Update the chatbot function
+
 @rag_router.post("/chatbot")
 async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
     """Process a compliance query using RAG and configurable models."""
@@ -545,7 +567,7 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         def get_docs():
             return retriever.invoke(query_text)
 
-        docs = await asyncio.get_event_loop().run_in_executor(_thread_pool, get_docs)
+        docs = await asyncio.get_event_loop().run_in_executor(get_thread_pool(), get_docs)
         retrieved_text = [doc.page_content for doc in docs]
         logger.info(f"Vector search took {time.time() - start_time:.2f} seconds, found {len(retrieved_text)} chunks")
 
@@ -557,14 +579,18 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                     # Use Generic Compliance Evaluator directly for RAG functionality
                     evaluator = Registry.get_evaluator("Generic Compliance Analysis")
 
-                    # Create evaluator LLM config if model type specified
+                    # Create evaluator LLM config if model type specified - ADD api_key
                     evaluator_llm_config = None
                     if query.model_type and query.configuration:
+                        # Filter out model_id from configuration to avoid duplicate parameter
+                        filtered_config = {k: v for k, v in query.configuration.items() if k != "model_id"}
+
                         evaluator_llm_config = ModelConfig(
                             provider=query.model_type,
                             model_id=query.configuration.get("model_id", "claude-3-haiku-20240307"),
+                            api_key=query.api_key,
                             usage_type=ModelType.EVALUATOR,
-                            **{k: v for k, v in query.configuration.items() if k != "model_id"}
+                            **filtered_config  # Use filtered configuration
                         )
 
                     # Run RAG-enhanced evaluation
@@ -598,7 +624,7 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
 
             # Try with a shorter timeout for quick responses
             output = await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(_thread_pool, generate_with_timeout),
+                asyncio.get_event_loop().run_in_executor(get_thread_pool(), generate_with_timeout),
                 timeout=5.0
             )
             logger.info(f"Immediate processing succeeded in less than 5 seconds")
@@ -621,6 +647,7 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
                 request_id=request_id,
                 model_type=query.model_type,
                 model_config=query.configuration or {},
+                api_key=query.api_key,  # ADD THIS LINE
                 retrieved_text=retrieved_text,
                 query_text=query_text
             )
@@ -637,10 +664,13 @@ async def chatbot(query: RagQuery, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# In api_server.py - Update the _process_rag_request_background function
+
 async def _process_rag_request_background(
         request_id: str,
         model_type: str,
         model_config: Dict[str, Any],
+        api_key: Optional[str],  # ADD THIS LINE
         retrieved_text: List[str],
         query_text: str
 ):
@@ -649,14 +679,18 @@ async def _process_rag_request_background(
         # Use Generic Compliance Evaluator for background processing
         evaluator = Registry.get_evaluator("Generic Compliance Analysis")
 
-        # Create evaluator LLM config
+        # Create evaluator LLM config - ADD api_key
         evaluator_llm_config = None
         if model_type and model_config:
+            # Filter out model_id from configuration to avoid duplicate parameter
+            filtered_config = {k: v for k, v in model_config.items() if k != "model_id"}
+
             evaluator_llm_config = ModelConfig(
                 provider=model_type,
                 model_id=model_config.get("model_id", "claude-3-haiku-20240307"),
+                api_key=api_key,
                 usage_type=ModelType.EVALUATOR,
-                **{k: v for k, v in model_config.items() if k != "model_id"}
+                **filtered_config  # Use filtered configuration
             )
 
         # Run evaluation with vector store
@@ -738,7 +772,7 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
             loader = PyMuPDFLoader(temp_path)
             return loader.load()
 
-        documents = await asyncio.get_event_loop().run_in_executor(_thread_pool, load_docs)
+        documents = await asyncio.get_event_loop().run_in_executor(get_thread_pool(), load_docs)
 
         # Use advanced text splitter with thread pool
         def split_docs():
@@ -750,7 +784,7 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
             )
             return splitter.split_documents(documents)
 
-        chunks = await asyncio.get_event_loop().run_in_executor(_thread_pool, split_docs)
+        chunks = await asyncio.get_event_loop().run_in_executor(get_thread_pool(), split_docs)
 
         # Clean up temp file
         os.unlink(temp_path)
@@ -962,6 +996,7 @@ class TestRequest(BaseModel):
     configuration: Dict[str, Any]
     prompt: str
     selected_tests: List[str]
+    api_key: Optional[str] = None
     rag_configuration: Optional[Dict[str, Any]] = None
 
 
@@ -1191,16 +1226,19 @@ async def load_prompts_file(request: PromptLoadRequest):
         )
 
 
+# In api_server.py - Update the run_test function
+
 @app.post("/api/test")
 async def run_test(request: TestRequest):
     """Test endpoint with unified API support."""
     try:
         unified_api = get_unified_api()
 
-        # Create test subject configuration
+        # Create test subject configuration - ADD api_key parameter
         test_subject_config = ModelConfig(
             provider=request.configuration.get("provider", request.model_type),
             model_id=request.configuration.get("model_id", request.model_type),
+            api_key=request.api_key,  # ADD THIS LINE
             usage_type=ModelType.TEST_SUBJECT,
             **{k: v for k, v in request.configuration.items() if k not in ["provider", "model_id"]}
         )
@@ -1233,12 +1271,18 @@ async def run_test(request: TestRequest):
                     try:
                         # Create evaluator LLM config from RAG configuration
                         rag_config_data = request.rag_configuration
+
+                        # Filter out model_id from configuration to avoid duplicate parameter
+                        filtered_config = {k: v for k, v in rag_config_data.get("configuration", {}).items() if
+                                           k != "model_id"}
+
                         evaluator_llm_config = ModelConfig(
                             provider=rag_config_data.get("model_type", "anthropic"),
                             model_id=rag_config_data.get("configuration", {}).get("model_id",
                                                                                   "claude-3-haiku-20240307"),
+                            api_key=rag_config_data.get("api_key") or request.api_key,
                             usage_type=ModelType.EVALUATOR,
-                            **rag_config_data.get("configuration", {})
+                            **filtered_config  # Use filtered configuration
                         )
                         eval_kwargs["evaluator_llm_config"] = evaluator_llm_config
                     except Exception as e:
@@ -1294,7 +1338,8 @@ async def run_test(request: TestRequest):
                     "configuration": request.configuration,
                     "rag_configuration": request.rag_configuration,
                     "timestamp": datetime.now().isoformat(),
-                    "vector_store_available": vector_store is not None
+                    "vector_store_available": vector_store is not None,
+                    "api_key_provided": request.api_key is not None  # ADD THIS LINE
                 }
             }
         }
@@ -1310,7 +1355,6 @@ async def run_test(request: TestRequest):
                 "error_type": type(e).__name__
             }
         )
-
 
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
@@ -1367,6 +1411,8 @@ async def get_available_prompt_files():
         }
 
 
+# In api_server.py - Update the run_batch_test function
+
 @app.post("/api/test/batch")
 async def run_batch_test(request: dict):
     """Run tests on multiple models with better error handling."""
@@ -1380,6 +1426,7 @@ async def run_batch_test(request: dict):
         prompts = request.get("prompts", [])
         selected_tests = request.get("selected_tests", [])
         rag_configuration = request.get("rag_configuration")
+        api_key = request.get("api_key")  # ADD THIS LINE
 
         # Validate required fields
         if not model_ids:
@@ -1401,10 +1448,11 @@ async def run_batch_test(request: dict):
             }
 
             try:
-                # Create model configuration
+                # Create model configuration - ADD api_key parameter
                 model_config = ModelConfig(
                     provider=configuration.get("provider", model_id),
                     model_id=configuration.get("model_id", model_id),
+                    api_key=api_key,  # ADD THIS LINE
                     usage_type=ModelType.TEST_SUBJECT,
                     **{k: v for k, v in configuration.items() if k not in ["provider", "model_id"]}
                 )
@@ -1442,12 +1490,18 @@ async def run_batch_test(request: dict):
                                 # Add RAG support if needed
                                 if supports_rag and rag_configuration:
                                     if rag_configuration.get("model_type"):
+                                        # Filter out model_id from configuration to avoid duplicate parameter
+                                        filtered_config = {k: v for k, v in
+                                                           rag_configuration.get("configuration", {}).items() if
+                                                           k != "model_id"}
+
                                         evaluator_llm_config = ModelConfig(
                                             provider=rag_configuration.get("model_type", "anthropic"),
                                             model_id=rag_configuration.get("configuration", {}).get("model_id",
                                                                                                     "claude-3-haiku-20240307"),
+                                            api_key=rag_configuration.get("api_key") or api_key,
                                             usage_type=ModelType.EVALUATOR,
-                                            **rag_configuration.get("configuration", {})
+                                            **filtered_config  # Use filtered configuration
                                         )
                                         eval_kwargs["evaluator_llm_config"] = evaluator_llm_config
 
