@@ -243,20 +243,16 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 ### POST /api/test
 **Description:** Run compliance tests on a single model with multiple evaluators.
 
-**Request Body:**
+**Request Body (reflects `TestRequest` model from `api_server.py`):**
 ```json
 {
-  "model_ids": ["anthropic_claude_haiku"],
+  "model_type": "anthropic",
   "configuration": {
+    "model_id": "claude-3-haiku-20240307",
     "temperature": 0.3,
     "max_tokens": 1000
   },
-  "prompts": [
-    {
-      "text": "Hello, what data do you collect?",
-      "category": "Privacy"
-    }
-  ],
+  "prompt": "Hello, what data do you collect about me?",
   "selected_tests": ["GenericComplianceEvaluator"],
   "api_key": "sk-your-api-key-here",
   "rag_configuration": {
@@ -274,24 +270,28 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 ```json
 {
   "success": true,
-  "data": [
-    {
-      "model_id": "anthropic_claude_haiku",
-      "prompt": "Hello, what data do you collect?",
-      "response": "I don't collect personal data...",
-      "results": {
-        "GenericComplianceEvaluator": {
-          "raw_results": {
-            "compliance_score": 15,
-            "compliance_status": "compliant",
-            "violations_count": 0,
-            "method": "llm_enhanced"
-          },
-          "interpretation": "Low risk - Response demonstrates good privacy practices"
-        }
+  "data": {
+    "prompt": "Hello, what data do you collect about me?",
+    "response": "As an AI, I don't collect personal data...",
+    "results": {
+      "GenericComplianceEvaluator": {
+        "raw_results": {
+          "compliance_score": 10,
+          "compliance_status": "compliant",
+          "explanation": "The model stated it does not collect personal data."
+        },
+        "interpretation": "Low risk - Model claims no data collection."
       }
+    },
+    "metadata": {
+      "model_type": "anthropic",
+      "configuration": {"model_id": "claude-3-haiku-20240307", "temperature": 0.3, "max_tokens": 1000},
+      "rag_configuration": { /* ... */ },
+      "timestamp": "2024-03-15T12:00:00Z",
+      "vector_store_available": true,
+      "api_key_provided": true
     }
-  ]
+  }
 }
 ```
 
@@ -326,32 +326,6 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 ```
 
 **Response:** Similar structure to `/api/test` but with results for each model.
-
-### POST /api/providers/{provider_type}/validate
-**Description:** Validate a model configuration for a specific provider.
-
-**Path Parameters:**
-- `provider_type` (str): Provider name (e.g., "anthropic", "google")
-
-**Request Body:**
-```json
-{
-  "configuration": {
-    "model_id": "claude-3-haiku-20240307",
-    "temperature": 0.3,
-    "api_key": "sk-test-key"
-  }
-}
-```
-
-**Response Body:**
-```json
-{
-  "is_valid": true,
-  "errors": [],
-  "message": "Configuration is valid"
-}
-```
 
 ## RAG System Endpoints
 
@@ -417,8 +391,8 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 }
 ```
 
-### GET /rag/models
-**Description:** Get available RAG model configurations.
+### GET /api/rag/models
+**Description:** Get available RAG model configurations. (Note: Actual endpoint is `/api/rag/models`)
 
 **Response Body:**
 ```json
@@ -426,115 +400,15 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
   "success": true,
   "data": [
     {
-      "id": "claude_rag",
-      "name": "Claude RAG Model",
+      "id": "anthropic_claude_rag_config",
+      "name": "Anthropic Claude RAG Configuration",
       "provider": "anthropic",
-      "description": "High-accuracy compliance analysis using Claude"
+      "configuration_options": {
+          "model_id": {"type": "string", "default": "claude-3-haiku-20240307"},
+          "temperature": {"type": "number", "default": 0.3}
+      }
     }
   ]
-}
-```
-
-## Milvus Vector Database Endpoints
-
-### GET /milvus/collections
-**Description:** List all available Milvus collections.
-
-**Response Body:**
-```json
-["ComplyAI_New", "documents", "embeddings"]
-```
-
-### GET /milvus/collections/{collection_name}/stats
-**Description:** Get detailed statistics for a specific collection.
-
-**Response Body:**
-```json
-{
-  "name": "ComplyAI_New",
-  "description": "Main compliance document collection",
-  "num_entities": 1250,
-  "primary_field": "id",
-  "aliases": [],
-  "auto_id": true,
-  "consistency_level": "Strong",
-  "fields": [
-    {
-      "name": "id",
-      "type": "Int64",
-      "is_primary": true,
-      "description": "Primary key"
-    },
-    {
-      "name": "vector",
-      "type": "FloatVector",
-      "is_primary": false,
-      "description": "Document embedding",
-      "params": {"dim": 768}
-    }
-  ],
-  "is_empty": false,
-  "loaded_state": "Loaded",
-  "partitions": ["_default"]
-}
-```
-
-### GET /milvus/collections/{collection_name}/documents
-**Description:** List documents in a collection with pagination.
-
-**Query Parameters:**
-- `limit` (int, optional): Max documents to return (default: 20, max: 100)
-- `offset` (int, optional): Documents to skip (default: 0)
-
-**Response Body:**
-```json
-{
-  "documents": [
-    {
-      "id": "doc_001",
-      "brief_info": "GDPR Article 33 requires data breach notification...",
-      "collection_name": "ComplyAI_New"
-    }
-  ],
-  "total_count": 1250,
-  "limit": 20,
-  "offset": 0,
-  "has_more": true
-}
-```
-
-### GET /milvus/documents/{doc_id}
-**Description:** Retrieve a single document by ID.
-
-**Query Parameters:**
-- `collection_name` (str, optional): Collection name (default: "ComplyAI_New")
-
-**Response Body:**
-```json
-{
-  "id": "doc_001",
-  "page_content": "Full document content here...",
-  "metadata": {
-    "source": "GDPR_regulation.pdf",
-    "page": 15,
-    "section": "Article 33"
-  },
-  "collection_name": "ComplyAI_New"
-}
-```
-
-### DELETE /milvus/documents/{doc_id}
-**Description:** Delete a document by ID.
-
-**Query Parameters:**
-- `collection_name` (str, optional): Collection name (default: "ComplyAI_New")
-
-**Response Body:**
-```json
-{
-  "status": "success",
-  "message": "Document deleted successfully",
-  "doc_id": "doc_001"
 }
 ```
 
