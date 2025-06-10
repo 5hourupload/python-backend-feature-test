@@ -342,16 +342,12 @@ anthropic_config = config_manager.get_provider_config("anthropic")
 While the system primarily expects API keys in request payloads, it can fall back to environment variables:
 
 ```python
-# The system will check for these environment variables as fallbacks
-# ANTHROPIC_API_KEY
-# OPENAI_API_KEY  
-# GOOGLE_API_KEY
-
-config = ModelConfig(
-    provider="anthropic",
-    model_id="claude-3-haiku-20240307"
-    # api_key will be loaded from ANTHROPIC_API_KEY if not provided
-)
+# The system primarily expects API keys to be explicitly provided within the `ModelConfig` for each request.
+# Avoid relying on environment variables for API keys in production or shared environments
+# to ensure clarity and prevent unintended key usage.
+# For local development convenience, individual provider implementations *might* include a fallback
+# to environment variables if an API key is not found in the ModelConfig, but this is not the recommended approach.
+# Always refer to the specific provider's `validate_config` method and its documentation.
 ```
 
 ## Built-in Providers
@@ -613,22 +609,3 @@ logging.getLogger("framework.api").setLevel(logging.DEBUG)
 ```
 
 This comprehensive walkthrough covers the essential aspects of the Unified API Management System. The system is designed to be extensible, performant, and easy to use while providing a consistent interface across different LLM providers.
-                    if "text" in data:
-                        yield data["text"]
-                        
-    async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
-        """Async streaming generation."""
-        async with httpx.AsyncClient(
-            base_url="https://api.custom-llm.com/v1",
-            headers={"Authorization": f"Bearer {self.config.api_key}"}
-        ) as client:
-            payload = {
-                "model": self.config.model_id,
-                "prompt": request.prompt,
-                "stream": True,
-                "temperature": request.temperature or self.config.temperature
-            }
-            
-            async with client.stream("POST", "/generate", json=payload) as response:
-                async for line in response.aiter_lines():
-                    if line.startswith("data: "):

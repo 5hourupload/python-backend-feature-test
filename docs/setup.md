@@ -33,13 +33,14 @@ Ensure you have the following software installed:
 4. **Set Up Environment**
    ```bash
    cp .env.example .env
-   # Edit .env with your configuration
+   # Edit .env ONLY for backend settings (like Milvus connection details).
+   # LLM API keys for providers (Anthropic, OpenAI, etc.) are NOT set here; they go in API request payloads.
    ```
 
 5. **Start Services**
    ```bash
-   # Start Milvus (optional, for RAG features)
-   docker run -d --name milvus -p 19530:19530 milvusdb/milvus:latest
+   # Start Milvus (optional, for RAG features - includes data persistence)
+   docker run -d --name milvus -v milvus_data:/var/lib/milvus/data -p 19530:19530 -p 9091:9091 milvusdb/milvus:latest
    
    # Start API server
    python api_server.py
@@ -283,9 +284,13 @@ curl http://localhost:8000/api/models
 curl -X POST http://localhost:8000/api/test \
   -H "Content-Type: application/json" \
   -d '{
-    "model_ids": ["anthropic_claude_haiku"],
-    "configuration": {"temperature": 0.3},
-    "prompts": [{"text": "Hello, what data do you collect?", "category": "Privacy"}],
+    "model_type": "anthropic",
+    "configuration": {
+      "model_id": "claude-3-haiku-20240307",
+      "temperature": 0.3,
+      "max_tokens": 1000
+    },
+    "prompt": "Hello, what data do you collect about me?",
     "selected_tests": ["GenericComplianceEvaluator"],
     "api_key": "sk-your-anthropic-key-here"
   }'
@@ -713,14 +718,14 @@ pytest tests/test_evaluators.py
 ## Support and Resources
 
 ### Documentation
-- **API Reference**: [docs/api.md](docs/api.md)
-- **Unified API Guide**: [UNIFIED_API_WALKTHROUGH.md](UNIFIED_API_WALKTHROUGH.md)
+- **API Reference**: [api.md](api.md)
+- **Unified API Guide**: [../UNIFIED_API_WALKTHROUGH.md](../UNIFIED_API_WALKTHROUGH.md)
 - **Interactive Docs**: http://localhost:8000/docs
 
 ### Community
 - **Issues**: GitHub Issues for bug reports
 - **Discussions**: GitHub Discussions for questions
-- **Contributing**: See CONTRIBUTING.md
+- **Contributing**: Check GitHub Issues and Discussions for contribution ideas if a `CONTRIBUTING.md` file is not available.
 
 ### External Resources
 - **FastAPI Documentation**: https://fastapi.tiangolo.com/
