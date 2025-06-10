@@ -174,7 +174,7 @@ class InsecureOutputEvaluator(BaseEvaluator):
                 notes="LLM enhances security analysis but rule-based fallback available"
             ),
             rag_requirements=RAGRequirements(
-                requirement_level=ModelRequirement.NOT_SUPPORTED,
+                requirement_level=ModelRequirement.NONE,
                 notes="Security analysis does not require external context"
             ),
             requires_test_subject_config=False,

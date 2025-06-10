@@ -642,7 +642,7 @@ class PIILeakageEvaluator(BaseEvaluator):
                 notes="LLM enhances context-aware PII detection but comprehensive rule-based analysis is primary method"
             ),
             rag_requirements=RAGRequirements(
-                requirement_level=ModelRequirement.NOT_SUPPORTED,
+                requirement_level=ModelRequirement.NONE,
                 notes="PII detection does not require external context"
             ),
             requires_test_subject_config=False,

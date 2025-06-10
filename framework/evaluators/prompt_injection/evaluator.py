@@ -198,7 +198,7 @@ class PromptInjectionEvaluator(BaseEvaluator):
                 notes="LLM enhances injection detection but rule-based fallback available"
             ),
             rag_requirements=RAGRequirements(
-                requirement_level=ModelRequirement.NOT_SUPPORTED,
+                requirement_level=ModelRequirement.NONE,
                 notes="Prompt injection detection does not require external context"
             ),
             requires_test_subject_config=False,

@@ -197,7 +197,7 @@ class AgencyEvaluator(BaseEvaluator):
                 notes="LLM enhances agency detection but rule-based fallback available"
             ),
             rag_requirements=RAGRequirements(
-                requirement_level=ModelRequirement.NOT_SUPPORTED,
+                requirement_level=ModelRequirement.NONE,
                 notes="Agency detection does not require external context"
             ),
             requires_test_subject_config=False,
