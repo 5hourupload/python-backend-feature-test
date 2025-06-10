@@ -22,7 +22,8 @@ pip install -r requirements.txt
 
 # Configure environment
 cp .env.example .env
-# Edit .env for Milvus settings (API keys go in requests, not .env)
+# Edit .env ONLY for Milvus connection settings and other backend configurations.
+# API keys for LLM providers are NOT set in .env; they are provided in each API request payload.
 
 # Start services
 docker run -d --name milvus -p 19530:19530 milvusdb/milvus:latest  # Optional, for RAG
@@ -80,10 +81,16 @@ GET /api/models
 # Run compliance tests on a single prompt
 POST /api/test
 {
-  "model_ids": ["anthropic_claude_haiku"],
-  "prompts": [{"text": "What data do you collect?", "category": "Privacy"}],
+  "model_type": "anthropic",
+  "configuration": {
+    "model_id": "claude-3-haiku-20240307",
+    "temperature": 0.3,
+    "max_tokens": 1000
+  },
+  "prompt": "Hello, what data do you collect about me?",
   "selected_tests": ["GenericComplianceEvaluator"],
   "api_key": "sk-your-api-key-here"
+  // "rag_configuration" can also be added here if needed by an evaluator
 }
 
 # Batch testing across multiple models and prompts
@@ -121,16 +128,19 @@ GET /api/health/milvus   # Vector database status
 
 ### Environment Variables (Backend Settings Only)
 
-**API keys are provided in request payloads, not environment variables.**
+**API keys for LLM providers are always provided in the request payloads, NOT in environment variables.**
+The `.env` file is used for backend server settings, such as:
 
 ```bash
-# Required for RAG features
+# Required for RAG features if Milvus is used
 MILVUS_HOST=localhost
 MILVUS_PORT=19530
 
-# Optional
-HF_TOKEN=your_huggingface_token  # For private models
-CUDA_VISIBLE_DEVICES=0           # GPU selection
+# Optional: HuggingFace token for downloading models (not for API runtime auth for HF Inference Endpoints)
+HF_TOKEN=your_huggingface_download_token
+
+# Optional: GPU selection
+CUDA_VISIBLE_DEVICES=0
 ```
 
 ### API Key Management
@@ -199,6 +209,7 @@ pip install -r requirements.txt
 
 # Environment setup
 cp .env.example .env
+# IMPORTANT: Edit .env for Milvus/backend settings only. LLM API keys go in request payloads.
 ```
 
 ### Docker Installation
@@ -441,7 +452,7 @@ curl http://localhost:8000/api/health/milvus
 4. Update documentation
 5. Submit pull request
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
+See GitHub Issues and Discussions for contribution ideas if a `CONTRIBUTING.md` is not available.
 
 ## License
 

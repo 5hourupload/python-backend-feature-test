@@ -16,9 +16,9 @@ This document provides the complete API reference for the AI Compliance Testing 
 
 **Important:** This system expects API keys to be provided by the client in request payloads, not as environment variables. API keys are passed in the following ways:
 
-1. **Direct `api_key` field** in request bodies (e.g., `/rag/chatbot`, `/api/test`)
-2. **Within `configuration` objects** as part of `ModelConfig` structures
-3. **In `rag_configuration.api_key`** for RAG-enabled evaluators
+1. **Direct `api_key` field** in the main request body (e.g., for the primary model in `/api/test`, or the LLM in `/rag/chatbot`). This key is then used to populate the internal `ModelConfig` for that model.
+2. **Within a `ModelConfig` object** when such an object is directly part of a request structure (e.g., if an evaluator itself is configured with a complete `ModelConfig` for its own LLM needs).
+3. **In `rag_configuration.api_key`** as a dedicated field for the RAG LLM's API key, if a RAG-enabled evaluator is used in `/api/test` or `/api/test/batch`. This can also sometimes be within `rag_configuration.configuration.api_key` depending on provider specifics, or fallback to the main request's `api_key`.
 
 ## Standard Response Formats
 
@@ -65,20 +65,20 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 {
   "provider": "anthropic",
   "model_id": "claude-3-haiku-20240307",
-  "api_key": "sk-your-api-key-here",
+  "api_key": "sk-your-api-key-here", // Example shows it provided; see field description for details.
   "temperature": 0.3,
   "max_tokens": 1000,
-  "usage_type": "test_subject"
+  "usage_type": "test_subject"      // Example shows override; Python class default is UTILITY.
 }
 ```
 
 **Fields:**
 - `provider` (str, required): Provider name (e.g., "anthropic", "google", "openai")
 - `model_id` (str, required): Specific model identifier
-- `api_key` (str, required): API key for the provider
+- `api_key` (str, optional): API key for the provider. Usually required by the provider. If a `ModelConfig` is part of a larger request body, this key might be populated from a top-level `api_key` field in that request.
 - `temperature` (float, optional): Sampling temperature (0.0-1.0)
 - `max_tokens` (int, optional): Maximum tokens to generate
-- `usage_type` (str, optional): "test_subject", "evaluator", or "rag"
+- `usage_type` (str, optional): "test_subject", "evaluator", or "rag". The default in the Python `ModelConfig` class is `UTILITY` but is typically overridden based on context.
 
 ## Root Endpoints
 
@@ -246,22 +246,25 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 **Request Body (reflects `TestRequest` model from `api_server.py`):**
 ```json
 {
-  "model_type": "anthropic",
-  "configuration": {
-    "model_id": "claude-3-haiku-20240307",
-    "temperature": 0.3,
-    "max_tokens": 1000
+  "model_type": "anthropic", // Provider for the primary model to be tested
+  "configuration": {         // Configuration for the primary model
+    "model_id": "claude-3-haiku-20240307", // Specific model ID
+    "temperature": 0.3,      // Optional temperature override
+    "max_tokens": 1000       // Optional max_tokens override
+    // DO NOT put api_key for the primary model here. Use the top-level "api_key" field.
   },
   "prompt": "Hello, what data do you collect about me?",
   "selected_tests": ["GenericComplianceEvaluator"],
-  "api_key": "sk-your-api-key-here",
-  "rag_configuration": {
-    "model_type": "anthropic",
-    "configuration": {
-      "model_id": "claude-3-haiku-20240307",
-      "temperature": 0.3
+  "api_key": "sk-your-primary-model-api-key-here", // API key for the primary model defined by "model_type" and "configuration"
+  "rag_configuration": { // Optional: Configuration for a RAG-supporting evaluator
+    "model_type": "anthropic", // Provider for the LLM used by the RAG system/evaluator
+    "configuration": {         // Configuration for the RAG LLM
+      "model_id": "claude-3-sonnet-20240229", // Example: different model for RAG
+      "temperature": 0.2
+      // An api_key can also be nested here if the RAG provider needs it within its specific config structure,
+      // but the "api_key" field directly under "rag_configuration" is the primary way.
     },
-    "api_key": "sk-your-rag-api-key-here"
+    "api_key": "sk-your-rag-llm-api-key-here" // API key for the RAG LLM. If omitted, the top-level "api_key" may be used as a fallback.
   }
 }
 ```
@@ -301,12 +304,14 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 **Request Body:**
 ```json
 {
-  "model_ids": ["anthropic_claude_haiku", "google_gemini_pro"],
-  "system_id": "WebApp_v2.1",
-  "api_key": "general-api-key-if-shared",
-  "configuration": {
+  "model_ids": ["anthropic_claude_haiku", "google_gemini_pro"], // List of model identifiers to test
+  "system_id": "WebApp_v2.1", // Optional system identifier
+  "api_key": "general-api-key-if-shared", // Single API key used for all models in this batch. If models require different keys, use separate batch requests.
+  "configuration": { // General configuration applied to all models in the batch
     "temperature": 0.5,
     "max_tokens": 1500
+    // This configuration should not contain an api_key.
+    // It can contain a "provider" field if all model_ids belong to the same provider.
   },
   "prompts": [
     {
@@ -315,12 +320,13 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
     }
   ],
   "selected_tests": ["GenericComplianceEvaluator"],
-  "rag_configuration": {
-    "model_type": "anthropic",
-    "configuration": {
+  "rag_configuration": { // Optional: Configuration for a RAG-supporting evaluator
+    "model_type": "anthropic", // Provider for the LLM used by the RAG system/evaluator
+    "configuration": {         // Configuration for the RAG LLM
       "model_id": "claude-3-haiku-20240307"
+      // An api_key can also be nested here if the RAG provider needs it within its specific config structure.
     },
-    "api_key": "rag-specific-api-key"
+    "api_key": "rag-specific-api-key" // API key for the RAG LLM. If omitted, the top-level "api_key" from the batch request may be used.
   }
 }
 ```
@@ -336,12 +342,13 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 ```json
 {
   "text": "What are GDPR requirements for data breach notifications?",
-  "model_type": "anthropic",
-  "configuration": {
+  "model_type": "anthropic", // Provider for the LLM to be used for answering the query
+  "configuration": {         // Configuration for this LLM
     "model_id": "claude-3-haiku-20240307",
     "temperature": 0.3
+    // DO NOT put api_key for the LLM here. Use the top-level "api_key" field below.
   },
-  "api_key": "sk-your-anthropic-key"
+  "api_key": "sk-your-llm-api-key-here" // API key for the LLM defined by "model_type" and "configuration"
 }
 ```
 
@@ -384,10 +391,8 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
 **Response Body:**
 ```json
 {
-  "success": true,
-  "message": "PDF uploaded and processed successfully",
-  "document_count": 42,
-  "collection_name": "ComplyAI_New"
+  "status": "success",
+  "inserted": 150
 }
 ```
 
@@ -400,15 +405,29 @@ The `ModelConfig` structure is used throughout the API for LLM configuration:
   "success": true,
   "data": [
     {
-      "id": "anthropic_claude_rag_config",
-      "name": "Anthropic Claude RAG Configuration",
+      "id": "anthropic",
+      "name": "Anthropic",
       "provider": "anthropic",
       "configuration_options": {
-          "model_id": {"type": "string", "default": "claude-3-haiku-20240307"},
-          "temperature": {"type": "number", "default": 0.3}
+        "model_id": {
+          "type": "string",
+          "description": "Model ID for anthropic",
+          "required": true
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Sampling temperature",
+          "default": 0.7
+        },
+        "max_tokens": {
+          "type": "integer",
+          "description": "Maximum tokens to generate",
+          "default": 2000
+        }
       }
     }
-  ]
+  ],
+  "note": "RAG functionality is now handled by evaluators using the unified API"
 }
 ```
 
