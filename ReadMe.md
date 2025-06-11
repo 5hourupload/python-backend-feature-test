@@ -55,7 +55,7 @@ curl http://localhost:8000/api
 - Support for rule-based, LLM-enhanced, and RAG-enabled analysis
 - Auto-registry system for easy extensibility
 
-**RAG System** (`framework/rag_backend/`)
+**RAG System** (handled by specific evaluators using RAG)
 - Vector-based document retrieval using Milvus
 - PDF processing and embedding generation
 - Context-aware compliance analysis
