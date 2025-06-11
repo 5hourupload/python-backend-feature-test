@@ -69,28 +69,39 @@ class AnthropicProvider(BaseModelProvider):
 
         logger.info(f"✅ AnthropicProvider setup complete for {self.config.model_id}")
 
+    # framework/api/providers/anthropic.py
+    # Update the _get_and_validate_api_key method
+
     def _get_and_validate_api_key(self) -> str:
-        """Get API key from multiple sources and validate format."""
-        # Priority order: config -> ANTHROPIC_API_KEY -> CLAUDE_API_KEY
-        api_key = (
-                self.config.api_key or
-                os.environ.get("ANTHROPIC_API_KEY") or
-                os.environ.get("CLAUDE_API_KEY")
-        )
+        """Get API key from config and validate format."""
+        api_key = self.config.api_key
 
         if not api_key:
             raise ModelAPIError(
-                "Anthropic API key not found. Set ANTHROPIC_API_KEY environment variable "
-                "or provide api_key in configuration."
+                "Anthropic API key not found. Please provide api_key in the request."
             )
 
         api_key = api_key.strip()
 
-        # Validate format
-        if not (api_key.startswith('sk-ant-') and len(api_key) > 20):
+        # Basic validation - ensure it looks like an API key
+        if not api_key.startswith('sk-'):
             raise ModelAPIError(
-                "Invalid Anthropic API key format. Key should start with 'sk-ant-'"
+                "Invalid Anthropic API key format. Key should start with 'sk-'"
             )
+
+        if len(api_key) < 20:
+            raise ModelAPIError(
+                "Invalid Anthropic API key format. Key appears to be too short."
+            )
+
+        # Accept multiple Anthropic key formats
+        if api_key.startswith('sk-ant-'):
+            logger.debug("✅ Standard Anthropic API key format detected")
+        elif api_key.startswith('sk-a'):
+            logger.debug("✅ Anthropic API key format detected (sk-a prefix)")
+        else:
+            # Still allow it but log a warning
+            logger.warning(f"⚠️ Unusual API key format: {api_key[:6]}... - attempting to use anyway")
 
         logger.debug(f"✅ API key validated: {api_key[:10]}...{api_key[-4:]}")
         return api_key

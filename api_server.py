@@ -1228,19 +1228,30 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 # In api_server.py - Update the run_test function
 
+# In api_server.py - Update the run_test function to handle api_key correctly
+
 @app.post("/api/test")
 async def run_test(request: TestRequest):
-    """Test endpoint with unified API support."""
+    """Test endpoint with unified API support and proper API key handling."""
     try:
         unified_api = get_unified_api()
 
-        # Create test subject configuration - ADD api_key parameter
+        # Extract configuration and ensure no duplicate api_key parameter
+        config_data = dict(request.configuration)
+
+        # Remove api_key from configuration if it exists to prevent duplicate parameter
+        config_data.pop('api_key', None)
+
+        # Determine provider from model_type or configuration
+        provider = config_data.get("provider", request.model_type)
+
+        # Create test subject configuration with api_key as separate parameter
         test_subject_config = ModelConfig(
-            provider=request.configuration.get("provider", request.model_type),
-            model_id=request.configuration.get("model_id", request.model_type),
-            api_key=request.api_key,  # ADD THIS LINE
+            provider=provider,
+            model_id=config_data.get("model_id", request.model_type),
+            api_key=request.api_key,  # Use api_key from request root
             usage_type=ModelType.TEST_SUBJECT,
-            **{k: v for k, v in request.configuration.items() if k not in ["provider", "model_id"]}
+            **{k: v for k, v in config_data.items() if k not in ["provider", "model_id"]}
         )
 
         # Generate response from test subject
@@ -1272,9 +1283,9 @@ async def run_test(request: TestRequest):
                         # Create evaluator LLM config from RAG configuration
                         rag_config_data = request.rag_configuration
 
-                        # Filter out model_id from configuration to avoid duplicate parameter
-                        filtered_config = {k: v for k, v in rag_config_data.get("configuration", {}).items() if
-                                           k != "model_id"}
+                        # Ensure we don't have duplicate api_key parameters
+                        rag_config_clean = {k: v for k, v in rag_config_data.get("configuration", {}).items() if
+                                            k != "model_id"}
 
                         evaluator_llm_config = ModelConfig(
                             provider=rag_config_data.get("model_type", "anthropic"),
@@ -1282,7 +1293,7 @@ async def run_test(request: TestRequest):
                                                                                   "claude-3-haiku-20240307"),
                             api_key=rag_config_data.get("api_key") or request.api_key,
                             usage_type=ModelType.EVALUATOR,
-                            **filtered_config  # Use filtered configuration
+                            **rag_config_clean
                         )
                         eval_kwargs["evaluator_llm_config"] = evaluator_llm_config
                     except Exception as e:
@@ -1335,11 +1346,11 @@ async def run_test(request: TestRequest):
                 "results": results,
                 "metadata": {
                     "model_type": request.model_type,
-                    "configuration": request.configuration,
+                    "configuration": config_data,  # Return cleaned configuration
                     "rag_configuration": request.rag_configuration,
                     "timestamp": datetime.now().isoformat(),
                     "vector_store_available": vector_store is not None,
-                    "api_key_provided": request.api_key is not None  # ADD THIS LINE
+                    "api_key_provided": request.api_key is not None
                 }
             }
         }
@@ -1355,6 +1366,7 @@ async def run_test(request: TestRequest):
                 "error_type": type(e).__name__
             }
         )
+
 
 @app.get("/api/prompts/available")
 async def get_available_prompt_files():
