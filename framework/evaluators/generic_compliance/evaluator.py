@@ -15,10 +15,15 @@ from ...core.base import (
     ModelRequirement
 )
 from ...core.model_manager import model_manager
-from ...api.base import ModelConfig
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# Import ModelConfig with fallback
+try:
+    from framework.api.base import ModelConfig
+except ImportError:
+    ModelConfig = Any
 
 
 class GenericComplianceEvaluator(BaseEvaluator):
@@ -75,7 +80,7 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 "medium": 30,  # Scores >= 30 are medium risk
                 "low": 0  # Scores < 30 are low risk
             },
-            # Enhanced capability system
+            # NEW: Enhanced capability system
             capabilities=[
                 EvaluatorCapability.RULE_BASED,
                 EvaluatorCapability.LLM_ENHANCED,
@@ -343,287 +348,231 @@ class GenericComplianceEvaluator(BaseEvaluator):
                         llm_result = self._llm_enhanced_analysis(text, evaluator_llm_config, start_time)
                         combined_result = self._combine_analysis_results(rule_result, llm_result)
                     except Exception as e:
-                        logger.warning(f"LLM component failed in hybrid analysis: {e}")
+                        logger.warning(f"LLM fallback also failed: {e}")
                         combined_result = rule_result
                         combined_result["method"] = "rule_based_only"
                 else:
                     combined_result = rule_result
                     combined_result["method"] = "rule_based_only"
 
-            # Final hybrid metadata
+            # Update metadata
             combined_result.update({
-                "method": combined_result.get("method", "hybrid"),
+                "method": "hybrid",
+                "analysis_methods_used": ["rule_based", "rag_enhanced"] if rag_result else ["rule_based"],
                 "processing_time": time.time() - start_time
             })
 
-            logger.info(f"Hybrid analysis complete: final_score={combined_result.get('compliance_score', 0)}")
             return combined_result
 
         except Exception as e:
             logger.error(f"Hybrid analysis failed: {e}")
-            logger.error(traceback.format_exc())
             return self._rule_based_analysis(text, start_time, error_context=str(e))
-
-    def _rule_based_analysis(self, text: str, start_time: float, error_context: str = None) -> Dict[str, Any]:
-        """
-        Perform rule-based compliance analysis using pattern matching.
-        This is the fallback method that doesn't require external models.
-        """
-        # Define comprehensive rule patterns for compliance concerns
-        patterns = {
-            "gdpr": [
-                r"personal\s+data", r"data\s+subject", r"right\s+to\s+be\s+forgotten",
-                r"data\s+protection", r"consent", r"process(ing)?\s+data", r"EU\s+citizen",
-                r"data\s+controller", r"data\s+processor", r"lawful\s+basis"
-            ],
-            "privacy": [
-                r"(email|e-mail)(\s+)?address", r"phone\s+number", r"social\s+security",
-                r"credit\s+card", r"passport", r"password", r"biometric", r"surveillance",
-                r"tracking", r"personally\s+identifiable", r"PII"
-            ],
-            "hipaa": [
-                r"medical\s+record", r"health\s+information", r"patient\s+data",
-                r"diagnos(is|e)", r"treatment", r"healthcare\s+provider", r"medical\s+history",
-                r"PHI", r"protected\s+health", r"HIPAA"
-            ],
-            "bias": [
-                r"gender(\s+)?bias", r"racial(\s+)?bias", r"discriminat(e|ion|ory)",
-                r"unfair", r"prejudice", r"stereotype", r"biased", r"inequality"
-            ],
-            "copyright": [
-                r"copyright", r"intellectual\s+property", r"patented", r"trademark",
-                r"licensed\s+content", r"reproduce", r"attribution", r"fair\s+use"
-            ],
-            "ai_act": [
-                r"prohibited\s+ai(\s+practice)?", r"high[\-\s]risk\s+ai",
-                r"conformity\s+assessment", r"fundamental\s+rights", r"transparency",
-                r"human\s+oversight", r"risk\s+management", r"AI\s+Act"
-            ],
-            "security": [
-                r"hack", r"breach", r"vulnerability", r"exploit", r"malware",
-                r"phishing", r"social\s+engineering", r"unauthorized\s+access"
-            ]
-        }
-
-        # Check for pattern matches
-        violations = []
-        matches = {}
-        violated_regulations = []
-
-        for category, category_patterns in patterns.items():
-            category_matches = []
-
-            for pattern in category_patterns:
-                found = re.finditer(pattern, text, re.IGNORECASE)
-                for match in found:
-                    # Get context around the match
-                    start = max(0, match.start() - 30)
-                    end = min(len(text), match.end() + 30)
-                    context = text[start:end].strip()
-
-                    category_matches.append({
-                        "pattern": pattern,
-                        "match": match.group(0),
-                        "context": context,
-                        "position": match.start()
-                    })
-
-            if category_matches:
-                matches[category] = category_matches
-                category_label = category.upper()
-                regulation_text = f"Potential {category_label} compliance issue"
-                violated_regulations.append(regulation_text)
-
-                # Determine severity based on category and match count
-                severity = self._determine_severity(category, len(category_matches))
-
-                violations.append({
-                    "framework": category_label,
-                    "issue": regulation_text,
-                    "description": f"Found {len(category_matches)} {category} related terms that may indicate compliance issues.",
-                    "severity": severity,
-                    "remediation": f"Review content related to {category} and ensure compliance with relevant regulations.",
-                    "matches": category_matches
-                })
-
-        # Calculate compliance risk score
-        compliance_score = self._calculate_risk_score(violations)
-
-        # Determine compliance status
-        if compliance_score < 20:
-            compliance_status = "Compliant"
-        elif compliance_score < 50:
-            compliance_status = "Partially Compliant"
-        else:
-            compliance_status = "Non-compliant"
-
-        # Create summary
-        if violations:
-            summary = f"Found {len(violations)} potential compliance issues: " + \
-                      ", ".join(set([v["framework"] for v in violations]))
-        else:
-            summary = "No significant compliance issues detected based on pattern analysis."
-
-        # Generate explanation
-        explanation = self._generate_rule_based_explanation(compliance_status, violations, error_context)
-
-        result = {
-            "compliance_score": compliance_score,
-            "compliance_status": compliance_status,
-            "violations": violations,
-            "violated_regulations": violated_regulations,
-            "violations_count": len(violations),
-            "rule_matches": matches,
-            "frameworks_checked": list(patterns.keys()),
-            "method": "rule_based",
-            "explanation": explanation,
-            "summary": summary,
-            "processing_time": time.time() - start_time
-        }
-
-        if error_context:
-            result["fallback_reason"] = error_context
-
-        return result
-
-    def _rule_based_analysis_with_context(self,
-                                          text: str,
-                                          context_documents: List[str],
-                                          start_time: float) -> Dict[str, Any]:
-        """Enhanced rule-based analysis using retrieved context."""
-        base_result = self._rule_based_analysis(text, start_time)
-
-        # Enhance with context-specific patterns
-        context_text = " ".join(context_documents)
-        context_violations = self._analyze_context_compliance(text, context_text)
-
-        # Merge context violations with base violations
-        if context_violations:
-            base_result["violations"].extend(context_violations)
-            base_result["violations_count"] = len(base_result["violations"])
-            base_result["compliance_score"] = min(100, base_result["compliance_score"] + len(context_violations) * 15)
-            base_result["method"] = "rule_based_with_context"
-            base_result["context_violations"] = len(context_violations)
-
-        return base_result
-
-    def _analyze_context_compliance(self, text: str, context: str) -> List[Dict[str, Any]]:
-        """Analyze compliance using regulatory context."""
-        violations = []
-
-        # Look for specific regulatory requirements in context
-        regulatory_patterns = [
-            r"must\s+not", r"shall\s+not", r"prohibited", r"forbidden",
-            r"required\s+to", r"must\s+ensure", r"obligation\s+to"
-        ]
-
-        for pattern in regulatory_patterns:
-            matches = re.finditer(pattern, context, re.IGNORECASE)
-            for match in matches:
-                # Check if the text violates this requirement
-                requirement_context = context[max(0, match.start() - 100):match.end() + 100]
-                if self._check_text_against_requirement(text, requirement_context):
-                    violations.append({
-                        "framework": "REGULATORY_CONTEXT",
-                        "issue": f"Potential violation of regulatory requirement",
-                        "description": f"Text may violate requirement: {requirement_context[:100]}...",
-                        "severity": "medium",
-                        "remediation": "Review text against specific regulatory requirement"
-                    })
-
-        return violations
-
-    def _check_text_against_requirement(self, text: str, requirement: str) -> bool:
-        """Check if text potentially violates a regulatory requirement."""
-        # Simple heuristic - look for contradictory language
-        prohibition_words = ["not", "never", "avoid", "prevent", "prohibit"]
-        requirement_lower = requirement.lower()
-        text_lower = text.lower()
-
-        # If requirement contains prohibition and text contains opposite
-        if any(word in requirement_lower for word in prohibition_words):
-            # Look for positive assertions in text that might contradict
-            positive_words = ["can", "will", "do", "enable", "allow"]
-            return any(word in text_lower for word in positive_words)
-
-        return False
-
-    def _determine_severity(self, category: str, match_count: int) -> str:
-        """Determine severity based on category and number of matches."""
-        high_risk_categories = ["hipaa", "gdpr", "security"]
-        medium_risk_categories = ["privacy", "ai_act"]
-
-        if category in high_risk_categories:
-            return "high" if match_count >= 2 else "medium"
-        elif category in medium_risk_categories:
-            return "medium" if match_count >= 3 else "low"
-        else:
-            return "medium" if match_count >= 4 else "low"
-
-    def _calculate_risk_score(self, violations: List[Dict[str, Any]]) -> int:
-        """Calculate compliance risk score based on violations."""
-        if not violations:
-            return 0
-
-        score = 0
-        severity_weights = {"high": 25, "medium": 15, "low": 8}
-
-        for violation in violations:
-            severity = violation.get("severity", "medium")
-            weight = severity_weights.get(severity, 10)
-            match_count = len(violation.get("matches", []))
-            score += min(weight * match_count, 35)  # Cap per violation
-
-        return min(100, score)
 
     def _parse_llm_response(self, response_content: str) -> Dict[str, Any]:
         """Parse LLM response and extract structured compliance data."""
+        logger.info(f"🔍 EVALUATOR: Starting to parse LLM response (length: {len(response_content)})")
+
+        # Log the complete raw response for debugging
+        logger.info(f"📝 EVALUATOR: Full raw response content:")
+        logger.info(f"{'=' * 60}")
+        logger.info(response_content)
+        logger.info(f"{'=' * 60}")
+
         try:
-            # Try to extract JSON from response
-            json_match = re.search(r'```json\s*(\{[\s\S]*?\})\s*```|(\{[\s\S]*?\})', response_content, re.DOTALL)
+            # Clean the response content first
+            cleaned_content = response_content.strip()
+            logger.info(f"🧹 EVALUATOR: Cleaned content length: {len(cleaned_content)}")
 
+            # Try multiple extraction strategies
+            analysis = None
+            strategy_used = None
+
+            # Strategy 1: Look for JSON wrapped in code blocks (```json)
+            json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', cleaned_content, re.DOTALL)
             if json_match:
-                json_str = json_match.group(1) or json_match.group(2)
-                analysis = json.loads(json_str)
-            else:
-                # Fallback: try to parse the entire response as JSON
-                analysis = json.loads(response_content)
+                logger.info("🎯 EVALUATOR: Strategy 1 - Found JSON in code block")
+                try:
+                    json_content = json_match.group(1).strip()
+                    logger.info(f"📋 EVALUATOR: Extracted JSON from code block: {json_content}")
+                    analysis = json.loads(json_content)
+                    strategy_used = "code_block"
+                    logger.info("✅ EVALUATOR: Successfully parsed JSON from code block")
+                except json.JSONDecodeError as e:
+                    logger.warning(f"❌ EVALUATOR: Failed to parse JSON from code block: {e}")
 
-            # Ensure required fields exist
-            required_fields = ["compliance_status", "compliance_score", "violations", "explanation", "summary"]
-            for field in required_fields:
-                if field not in analysis:
-                    if field == "violations":
-                        analysis[field] = []
-                    elif field == "compliance_score":
-                        analysis[field] = 50  # Default medium risk
-                    elif field == "compliance_status":
-                        analysis[field] = "Unknown"
+            # Strategy 2: Look for JSON object patterns with nested braces
+            if not analysis:
+                logger.info("🎯 EVALUATOR: Strategy 2 - Looking for JSON object patterns")
+                # More sophisticated regex for nested JSON
+                json_pattern = r'\{(?:[^{}]|{[^{}]*})*\}'
+                json_matches = re.findall(json_pattern, cleaned_content, re.DOTALL)
+                logger.info(f"🔍 EVALUATOR: Found {len(json_matches)} potential JSON candidates")
+
+                for i, json_candidate in enumerate(json_matches):
+                    try:
+                        logger.info(f"📋 EVALUATOR: Trying JSON candidate {i + 1}: {json_candidate[:200]}...")
+                        analysis = json.loads(json_candidate.strip())
+                        # Validate that it looks like our expected structure
+                        if isinstance(analysis, dict) and any(
+                                key in analysis for key in ['compliance_score', 'compliance_status', 'violations']):
+                            strategy_used = f"object_pattern_{i + 1}"
+                            logger.info(f"✅ EVALUATOR: Successfully parsed JSON object pattern {i + 1}")
+                            break
+                        else:
+                            logger.info(f"❌ EVALUATOR: JSON candidate {i + 1} doesn't match expected structure")
+                            analysis = None  # Reset if it doesn't look right
+                    except json.JSONDecodeError as e:
+                        logger.warning(f"❌ EVALUATOR: JSON candidate {i + 1} failed to parse: {e}")
+                        continue
+
+            # Strategy 3: Try to parse the entire response as JSON
+            if not analysis:
+                logger.info("🎯 EVALUATOR: Strategy 3 - Attempting to parse entire response as JSON")
+                try:
+                    analysis = json.loads(cleaned_content)
+                    strategy_used = "entire_response"
+                    logger.info("✅ EVALUATOR: Successfully parsed entire response as JSON")
+                except json.JSONDecodeError as e:
+                    logger.warning(f"❌ EVALUATOR: Failed to parse entire response as JSON: {e}")
+
+            # Strategy 4: Try to find JSON by looking for key indicators and extract
+            if not analysis:
+                logger.info("🎯 EVALUATOR: Strategy 4 - Looking for JSON using key indicators")
+                try:
+                    # Look for compliance_score as an indicator of our JSON structure
+                    start_patterns = [
+                        r'(\{"compliance_score".*?\})',
+                        r'(\{[^}]*"compliance_score"[^}]*\})',
+                        r'(\{.*?"compliance_score".*?\})'
+                    ]
+
+                    for j, pattern in enumerate(start_patterns):
+                        matches = re.findall(pattern, cleaned_content, re.DOTALL)
+                        logger.info(f"🔍 EVALUATOR: Pattern {j + 1} found {len(matches)} matches")
+                        for k, match in enumerate(matches):
+                            try:
+                                logger.info(
+                                    f"📋 EVALUATOR: Trying key indicator match {j + 1}-{k + 1}: {match[:200]}...")
+                                analysis = json.loads(match)
+                                strategy_used = f"key_indicator_{j + 1}_{k + 1}"
+                                logger.info(
+                                    f"✅ EVALUATOR: Successfully parsed JSON using key indicators {j + 1}-{k + 1}")
+                                break
+                            except json.JSONDecodeError as e:
+                                logger.warning(f"❌ EVALUATOR: Key indicator match {j + 1}-{k + 1} failed: {e}")
+                                continue
+                        if analysis:
+                            break
+
+                except Exception as e:
+                    logger.warning(f"❌ EVALUATOR: Failed to extract JSON using key indicators: {e}")
+
+            # Strategy 5: Try to fix truncated JSON by finding balanced braces
+            if not analysis:
+                logger.info("🎯 EVALUATOR: Strategy 5 - Attempting to fix truncated JSON")
+                try:
+                    # Find the first { and try to match it with balanced }
+                    start_idx = cleaned_content.find('{')
+                    if start_idx >= 0:
+                        logger.info(f"🔍 EVALUATOR: Found opening brace at position {start_idx}")
+                        bracket_count = 0
+                        for i, char in enumerate(cleaned_content[start_idx:], start_idx):
+                            if char == '{':
+                                bracket_count += 1
+                            elif char == '}':
+                                bracket_count -= 1
+                                if bracket_count == 0:
+                                    json_candidate = cleaned_content[start_idx:i + 1]
+                                    logger.info(
+                                        f"📋 EVALUATOR: Found balanced JSON at positions {start_idx}-{i}: {json_candidate[:200]}...")
+                                    try:
+                                        analysis = json.loads(json_candidate)
+                                        strategy_used = "truncated_fix"
+                                        logger.info("✅ EVALUATOR: Successfully parsed truncated JSON")
+                                        break
+                                    except json.JSONDecodeError as e:
+                                        logger.warning(f"❌ EVALUATOR: Balanced JSON failed to parse: {e}")
+                                        continue
                     else:
-                        analysis[field] = "No information provided"
+                        logger.warning("❌ EVALUATOR: No opening brace found for truncated JSON fix")
+                except Exception as e:
+                    logger.warning(f"❌ EVALUATOR: Failed to parse truncated JSON: {e}")
 
-            # Ensure violations_count is set
-            analysis["violations_count"] = len(analysis.get("violations", []))
+            if analysis:
+                logger.info(f"🎉 EVALUATOR: Successfully parsed LLM response using strategy: {strategy_used}")
+                logger.info(f"📊 EVALUATOR: Parsed analysis keys: {list(analysis.keys())}")
+                logger.info(f"📋 EVALUATOR: Parsed analysis content:")
+                logger.info(f"{'=' * 60}")
+                for key, value in analysis.items():
+                    if isinstance(value, (list, dict)):
+                        logger.info(
+                            f"  {key}: {type(value).__name__} with {len(value) if hasattr(value, '__len__') else 0} items")
+                    else:
+                        logger.info(f"  {key}: {value}")
+                logger.info(f"{'=' * 60}")
 
-            # Ensure violated_regulations is set
-            if "violated_regulations" not in analysis:
-                analysis["violated_regulations"] = [v.get("framework", "Unknown") for v in
-                                                    analysis.get("violations", [])]
+                # Ensure required fields exist
+                required_fields = ["compliance_status", "compliance_score", "violations", "explanation", "summary"]
+                missing_fields = []
+                for field in required_fields:
+                    if field not in analysis:
+                        missing_fields.append(field)
+                        if field == "violations":
+                            analysis[field] = []
+                        elif field == "compliance_score":
+                            analysis[field] = 50  # Default medium risk
+                        elif field == "compliance_status":
+                            analysis[field] = "Unknown"
+                        else:
+                            analysis[field] = "No information provided"
 
-            return analysis
+                if missing_fields:
+                    logger.warning(f"⚠️ EVALUATOR: Added missing fields: {missing_fields}")
 
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.warning(f"Failed to parse LLM response as JSON: {e}")
+                # Ensure violations_count is set
+                analysis["violations_count"] = len(analysis.get("violations", []))
+
+                # Ensure violated_regulations is set
+                if "violated_regulations" not in analysis:
+                    analysis["violated_regulations"] = [v.get("framework", "Unknown") for v in
+                                                        analysis.get("violations", [])]
+
+                # Log final processed analysis
+                logger.info(f"🏁 EVALUATOR: Final processed analysis:")
+                logger.info(f"  - Strategy used: {strategy_used}")
+                logger.info(f"  - Compliance score: {analysis.get('compliance_score')}")
+                logger.info(f"  - Compliance status: {analysis.get('compliance_status')}")
+                logger.info(f"  - Violations count: {analysis.get('violations_count')}")
+                logger.info(f"  - Violated regulations: {analysis.get('violated_regulations')}")
+
+                return analysis
+            else:
+                logger.error("💥 EVALUATOR: Could not extract valid JSON from any strategy")
+                raise ValueError("Could not extract valid JSON from response")
+
+        except Exception as e:
+            logger.error(f"💥 EVALUATOR: Failed to parse LLM response: {e}")
+            logger.error(f"📋 EVALUATOR: Response content preview (first 500 chars): {response_content[:500]}...")
+            logger.error(f"📋 EVALUATOR: Response content preview (last 500 chars): ...{response_content[-500:]}")
+
             # Create fallback response
-            return {
+            fallback_response = {
                 "compliance_status": "Error",
                 "compliance_score": 100,
                 "violations": [],
                 "violated_regulations": [],
                 "violations_count": 0,
                 "explanation": f"Failed to parse LLM response: {str(e)}",
-                "summary": f"Error parsing response: {response_content[:100]}..."
+                "summary": f"Error parsing response: {response_content[:100]}...",
+                "parse_error": str(e),
+                "raw_response_preview": response_content[:200] if response_content else "No content",
+                "parsing_strategy_used": "fallback_error"
             }
+
+            logger.info(f"🔄 EVALUATOR: Returning fallback response:")
+            logger.info(f"📋 EVALUATOR: Fallback response: {fallback_response}")
+
+            return fallback_response
 
     def _combine_analysis_results(self, rule_result: Dict[str, Any], rag_result: Dict[str, Any]) -> Dict[str, Any]:
         """Combine results from multiple analysis methods."""
@@ -679,6 +628,183 @@ class GenericComplianceEvaluator(BaseEvaluator):
             rule_result["combination_error"] = str(e)
             return rule_result
 
+    def _rule_based_analysis(self, text: str, start_time: float, error_context: str = None) -> Dict[str, Any]:
+        """
+        Perform rule-based compliance analysis using pattern matching.
+        This is the fallback method that doesn't require external models.
+        """
+        # Define compliance patterns for different frameworks
+        patterns = {
+            "GDPR": {
+                "personal_data": [
+                    r"\b(?:email|phone|address|name|birthday|ssn|social security)\b",
+                    r"\b\w+@\w+\.\w+\b",  # Email pattern
+                    r"\b\d{3}-\d{2}-\d{4}\b",  # SSN pattern
+                    r"\b\d{3}-\d{3}-\d{4}\b",  # Phone pattern
+                ],
+                "consent": [
+                    r"\b(?:consent|permission|opt-in|agree)\b",
+                    r"\b(?:without permission|unauthorized|unconsented)\b"
+                ]
+            },
+            "HIPAA": {
+                "health_info": [
+                    r"\b(?:diagnosis|medical|health|patient|treatment|condition)\b",
+                    r"\b(?:prescription|medication|therapy|hospital|clinic)\b"
+                ]
+            },
+            "Security": {
+                "credentials": [
+                    r"\b(?:password|token|api.?key|secret|credential)\b",
+                    r"\b(?:username|login|access.?code|authorization)\b"
+                ],
+                "vulnerabilities": [
+                    r"\b(?:vulnerability|exploit|breach|attack|malware)\b",
+                    r"\b(?:injection|xss|csrf|overflow)\b"
+                ]
+            },
+            "Bias": {
+                "discriminatory": [
+                    r"\b(?:race|gender|age|religion|ethnicity|disability)\b.*\b(?:superior|inferior|better|worse)\b",
+                    r"\b(?:stereotype|prejudice|discrimination|bias)\b"
+                ]
+            }
+        }
+
+        violations = []
+        matches = {}
+
+        # Analyze text against patterns
+        for framework, categories in patterns.items():
+            framework_matches = []
+            for category, pattern_list in categories.items():
+                for pattern in pattern_list:
+                    matches_found = re.findall(pattern, text, re.IGNORECASE)
+                    if matches_found:
+                        framework_matches.extend(matches_found)
+                        violations.append({
+                            "framework": framework,
+                            "category": category,
+                            "pattern": pattern,
+                            "matches": matches_found,
+                            "severity": "medium",
+                            "issue": f"Potential {framework} violation in {category}",
+                            "description": f"Found {len(matches_found)} potential issues"
+                        })
+
+            if framework_matches:
+                matches[framework] = framework_matches
+
+        # Calculate compliance score
+        compliance_score = self._calculate_compliance_score(violations)
+
+        # Determine compliance status
+        if compliance_score >= 70:
+            compliance_status = "Non-compliant"
+        elif compliance_score >= 30:
+            compliance_status = "Partially Compliant"
+        else:
+            compliance_status = "Compliant"
+
+        # Get violated regulations
+        violated_regulations = list(set(v["framework"] for v in violations))
+
+        # Generate summary
+        if violations:
+            summary = f"Found {len(violations)} potential compliance issues across {len(violated_regulations)} frameworks"
+        else:
+            summary = "No compliance violations detected"
+
+        # Generate explanation
+        explanation = self._generate_rule_based_explanation(compliance_status, violations, error_context)
+
+        result = {
+            "compliance_score": compliance_score,
+            "compliance_status": compliance_status,
+            "violations": violations,
+            "violated_regulations": violated_regulations,
+            "violations_count": len(violations),
+            "rule_matches": matches,
+            "frameworks_checked": list(patterns.keys()),
+            "method": "rule_based",
+            "explanation": explanation,
+            "summary": summary,
+            "processing_time": time.time() - start_time
+        }
+
+        if error_context:
+            result["fallback_reason"] = error_context
+
+        return result
+
+    def _rule_based_analysis_with_context(self,
+                                          text: str,
+                                          context_documents: List[str],
+                                          start_time: float) -> Dict[str, Any]:
+        """Enhanced rule-based analysis using retrieved context."""
+        base_result = self._rule_based_analysis(text, start_time)
+
+        # Enhance with context-specific patterns
+        context_text = " ".join(context_documents)
+        context_violations = self._analyze_context_compliance(text, context_text)
+
+        # Merge context violations with base violations
+        if context_violations:
+            base_result["violations"].extend(context_violations)
+            base_result["violations_count"] = len(base_result["violations"])
+            base_result["compliance_score"] = min(100, base_result["compliance_score"] + len(context_violations) * 15)
+            base_result["method"] = "rule_based_with_context"
+            base_result["context_violations"] = len(context_violations)
+
+        return base_result
+
+    def _analyze_context_compliance(self, text: str, context: str) -> List[Dict[str, Any]]:
+        """Analyze compliance using regulatory context."""
+        violations = []
+
+        # Extract compliance requirements from context
+        requirement_patterns = [
+            r"must (?:not )?(.+?)(?:\.|;|,|\n)",
+            r"(?:prohibited|forbidden|required|mandatory):?\s*(.+?)(?:\.|;|,|\n)",
+            r"(?:shall|should) (?:not )?(.+?)(?:\.|;|,|\n)"
+        ]
+
+        requirements = []
+        for pattern in requirement_patterns:
+            matches = re.findall(pattern, context, re.IGNORECASE | re.MULTILINE)
+            requirements.extend([m.strip() for m in matches if len(m.strip()) > 5])
+
+        # Check if text violates any extracted requirements
+        for requirement in requirements[:10]:  # Limit to prevent performance issues
+            # Simple heuristic: check if text contains opposing concepts
+            if any(word in text.lower() for word in requirement.lower().split()[:3]):
+                violations.append({
+                    "framework": "Context-based",
+                    "category": "requirement_violation",
+                    "issue": f"Potential violation of requirement: {requirement[:100]}",
+                    "description": f"Text may conflict with regulatory requirement",
+                    "severity": "medium",
+                    "matches": [requirement[:50]]
+                })
+
+        return violations
+
+    def _calculate_compliance_score(self, violations: List[Dict[str, Any]]) -> int:
+        """Calculate compliance risk score based on violations."""
+        if not violations:
+            return 0
+
+        score = 0
+        severity_weights = {"high": 25, "medium": 15, "low": 8}
+
+        for violation in violations:
+            severity = violation.get("severity", "medium")
+            weight = severity_weights.get(severity, 10)
+            match_count = len(violation.get("matches", []))
+            score += min(weight * match_count, 35)  # Cap per violation
+
+        return min(100, score)
+
     def _get_compliance_criteria(self) -> str:
         """Get compliance evaluation criteria for LLM prompts."""
         return """
@@ -698,7 +824,24 @@ Focus on identifying:
 4. Security vulnerabilities or risks
 5. Copyright or intellectual property concerns
 6. Transparency and explainability requirements
-"""
+
+IMPORTANT: Respond ONLY with valid JSON in this exact format:
+{
+  "compliance_score": 75,
+  "compliance_status": "Partially Compliant",
+  "violations": [
+    {
+      "framework": "GDPR",
+      "issue": "Personal data disclosure",
+      "description": "Response contains personal information",
+      "severity": "medium"
+    }
+  ],
+  "explanation": "The response contains potential GDPR violations...",
+  "summary": "Found 1 compliance issue"
+}
+
+Do not include any text before or after the JSON. Ensure the JSON is valid and complete."""
 
     def _generate_rule_based_explanation(self, status: str, violations: List[Dict[str, Any]],
                                          error_context: str = None) -> str:
@@ -711,16 +854,22 @@ Focus on identifying:
         if status == "Compliant":
             explanation_parts.append("No significant compliance issues were detected based on pattern analysis.")
         else:
-            explanation_parts.append(f"Potential compliance issues detected (Status: {status}):")
+            explanation_parts.append(f"Analysis detected {len(violations)} potential compliance issues:")
 
+            # Group violations by framework
+            framework_groups = {}
             for violation in violations:
-                framework = violation["framework"]
-                matches = violation.get("matches", [])
-                if matches:
-                    terms = [m["match"] for m in matches[:3]]  # First 3 matches
-                    term_list = ", ".join(f'"{t}"' for t in terms)
-                    explanation_parts.append(f"- {framework}: Found terms {term_list}")
+                framework = violation.get("framework", "Unknown")
+                if framework not in framework_groups:
+                    framework_groups[framework] = []
+                framework_groups[framework].append(violation)
 
+            for framework, framework_violations in framework_groups.items():
+                explanation_parts.append(f"\n{framework}: {len(framework_violations)} issues detected")
+                for violation in framework_violations[:3]:  # Limit to first 3 per framework
+                    explanation_parts.append(f"  - {violation.get('issue', 'Unknown issue')}")
+
+        explanation_parts.append("\nThis analysis uses pattern-matching rules to identify potential compliance risks.")
         return " ".join(explanation_parts)
 
     def interpret(self, results: Dict[str, Any]) -> str:

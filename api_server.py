@@ -519,6 +519,19 @@ class PaginatedMilvusDocumentResponse(BaseModel):
     has_more: bool
 
 
+class ModelConfigTestRequest(BaseModel):
+    """Request model for testing model configurations."""
+    provider: str
+    model_id: str
+    api_key: str
+    temperature: Optional[float] = 0.7
+    max_tokens: Optional[int] = 100
+    timeout: Optional[int] = 30
+    max_retries: Optional[int] = 3
+    retry_delay: Optional[float] = 1.0
+    provider_options: Optional[Dict[str, Any]] = {}
+
+
 # Create an in-memory store for results with automatic cleanup
 _rag_results_store = {}
 _store_cleanup_lock = threading.Lock()
@@ -1568,6 +1581,129 @@ async def run_batch_test(request: dict):
             content={"success": False, "error": str(e)}
         )
 
+
+@app.post("/api/model-config/test")
+async def test_model_config(request: ModelConfigTestRequest):
+    """
+    Test a model configuration without running evaluators.
+
+    This endpoint validates that:
+    - The API key is valid
+    - The provider is accessible
+    - The model ID exists
+    - The configuration parameters work correctly
+
+    Returns immediate feedback on configuration validity.
+    """
+    try:
+        unified_api = get_unified_api()
+
+        # Create ModelConfig from request
+        model_config = ModelConfig(
+            provider=request.provider,
+            model_id=request.model_id,
+            api_key=request.api_key,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+            timeout=request.timeout,
+            max_retries=request.max_retries,
+            retry_delay=request.retry_delay,
+            provider_options=request.provider_options,
+            usage_type=ModelType.UTILITY
+        )
+
+        # Test with a simple, safe prompt
+        test_prompt = "Hello! Please respond with 'Configuration test successful.'"
+
+        # Attempt to generate a response
+        start_time = time.time()
+        response = unified_api.generate(test_prompt, model_config)
+        end_time = time.time()
+
+        # Check if we got a valid response
+        if hasattr(response, 'error') and response.error:
+            return {
+                "success": False,
+                "error": {
+                    "message": response.error.message if hasattr(response.error, 'message') else str(response.error),
+                    "code": response.error.code if hasattr(response.error, 'code') else None,
+                    "type": response.error.type if hasattr(response.error, 'type') else "configuration_error",
+                    "details": response.error.details if hasattr(response.error, 'details') else {}
+                }
+            }
+
+        # Success response
+        return {
+            "success": True,
+            "data": {
+                "message": "Model configuration is valid and working",
+                "test_response": response.content if hasattr(response, 'content') else str(response),
+                "response_time_seconds": round(end_time - start_time, 3),
+                "model_info": {
+                    "provider": response.provider if hasattr(response, 'provider') else request.provider,
+                    "model_id": response.model_id if hasattr(response, 'model_id') else request.model_id,
+                    "usage": response.usage if hasattr(response, 'usage') else None
+                },
+                "configuration_tested": {
+                    "provider": request.provider,
+                    "model_id": request.model_id,
+                    "temperature": request.temperature,
+                    "max_tokens": request.max_tokens,
+                    "timeout": request.timeout,
+                    "max_retries": request.max_retries,
+                    "retry_delay": request.retry_delay,
+                    "provider_options": request.provider_options,
+                    "api_key_provided": request.api_key is not None
+                }
+            }
+        }
+
+    except ValueError as e:
+        # Configuration validation errors
+        logger.error(f"Model configuration validation error: {e}")
+        return {
+            "success": False,
+            "error": {
+                "message": str(e),
+                "type": "validation_error",
+                "code": "INVALID_CONFIG"
+            }
+        }
+
+    except Exception as e:
+        # Any other errors (network, authentication, etc.)
+        logger.error(f"Error testing model configuration: {e}")
+        logger.error(traceback.format_exc())
+
+        # Try to provide more specific error information
+        error_type = type(e).__name__
+        error_message = str(e)
+
+        # Check for common error patterns
+        if "authentication" in error_message.lower() or "api key" in error_message.lower():
+            error_code = "INVALID_API_KEY"
+            error_type = "authentication_error"
+        elif "not found" in error_message.lower() or "unknown" in error_message.lower():
+            error_code = "UNKNOWN_MODEL"
+            error_type = "model_error"
+        elif "timeout" in error_message.lower() or "connection" in error_message.lower():
+            error_code = "CONNECTION_ERROR"
+            error_type = "network_error"
+        else:
+            error_code = "UNKNOWN_ERROR"
+
+        return {
+            "success": False,
+            "error": {
+                "message": error_message,
+                "code": error_code,
+                "type": error_type,
+                "details": {
+                    "provider": request.provider,
+                    "model_id": request.model_id
+                }
+            }
+        }
 
 @app.get("/api")
 def api_root():
