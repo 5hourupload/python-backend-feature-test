@@ -1,13 +1,17 @@
+# framework/api/providers/google.py
 import os
-import logging
 import time
+import logging
+import asyncio
 from typing import Dict, Any, Generator, AsyncGenerator, Optional, List
 
-# Attempt to import Google Generative AI library
+# Attempt to import new Google GenAI library
 try:
-    import google.generativeai as genai
+    from google import genai
+    from google.genai import types
 except ImportError:
     genai = None
+    types = None
 
 from ..base import (
     BaseModelProvider,
@@ -16,6 +20,7 @@ from ..base import (
     ModelResponse,
     ModelAPIError,
     ModelAPIConnectionError,
+    ModelAPIRateLimitError,
     APIErrorDetail
 )
 
@@ -24,348 +29,310 @@ logger = logging.getLogger(__name__)
 
 class GoogleProvider(BaseModelProvider):
     """
-    Provider for Google's Generative AI models (e.g., Gemini).
+    Provider for Google's Generative AI models (e.g., Gemini) using the new unified SDK.
+    Updated to use google-genai instead of deprecated google-generativeai.
     """
 
+    KNOWN_MODELS = [
+        "gemini-2.0-flash-001",
+        "gemini-2.0-flash-thinking-001",
+        "gemini-1.5-pro",
+        "gemini-1.5-flash",
+        "gemini-pro",
+        "gemini-pro-vision"
+    ]
+
     def __init__(self, config: ModelConfig):
+        self.client = None
+        self.api_key = None
+        self.last_request_time = 0
+        self.min_request_interval = 0.2  # Google has rate limits
+        self._config_hash = None  # Track config changes
         super().__init__(config)
-        self.model_client = None
 
     def _setup(self) -> None:
-        """Initialize the Google Generative AI client and configure API key."""
-        if not genai:
-            raise ModelAPIError("GoogleProvider: 'google-generativeai' library is required. Please install it.")
-
-        api_key = self.config.api_key or os.environ.get("GOOGLE_API_KEY")
-        if not api_key:
-            logger.info("GoogleProvider: API key not explicitly provided. Attempting to use default credentials.")
-            try:
-                genai.configure(api_key=None)
-            except Exception as e:
-                logger.error(f"GoogleProvider: API key not found and default credentials failed. Error: {e}")
-                raise ModelAPIError(
-                    "GoogleProvider: API key not provided and default credentials failed to initialize.") from e
-        else:
-            genai.configure(api_key=api_key)
-
-        try:
-            model_name_for_sdk = self.config.model_id
-            self.model_client = genai.GenerativeModel(model_name=model_name_for_sdk)
-            logger.info(f"GoogleProvider: GenerativeModel client initialized for model {self.config.model_id}")
-        except Exception as e:
-            logger.error(f"GoogleProvider: Failed to initialize GenerativeModel for {self.config.model_id}. Error: {e}",
-                         exc_info=True)
+        """Initialize the Google GenAI client and configure API key."""
+        if not genai or not types:
             raise ModelAPIError(
-                f"GoogleProvider: Failed to initialize GenerativeModel for {self.config.model_id}. Error: {str(e)}") from e
+                "GoogleProvider: 'google-genai' library is required. "
+                "Please install it with: pip install google-genai"
+            )
+
+        # Check if we need to reinitialize due to config changes
+        current_hash = hash(f"{self.config.provider}{self.config.model_id}{self.config.api_key}")
+        if self._config_hash == current_hash and self.client:
+            logger.debug("Using existing Google client - config unchanged")
+            return
+
+        logger.info(f"Setting up GoogleProvider for model: {self.config.model_id}")
+
+        # Get and validate API key
+        self.api_key = self._get_and_validate_api_key()
+
+        # Create client
+        self._create_client()
+
+        # Update config tracking
+        self._config_hash = current_hash
+
+        logger.info(f"✅ GoogleProvider setup complete for {self.config.model_id}")
+
+    def _get_and_validate_api_key(self) -> str:
+        """Get API key from config and validate format."""
+        api_key = self.config.api_key or os.environ.get("GOOGLE_API_KEY")
+
+        if not api_key:
+            raise ModelAPIError(
+                "Google API key not found. Please provide api_key in the request or set GOOGLE_API_KEY environment variable."
+            )
+
+        api_key = api_key.strip()
+
+        # Basic validation for Google API key format
+        if len(api_key) < 20:
+            raise ModelAPIError(
+                "Invalid Google API key format. Key appears to be too short."
+            )
+
+        logger.debug(f"✅ Google API key validated: {api_key[:10]}...{api_key[-4:]}")
+        return api_key
+
+    def _create_client(self) -> None:
+        """Create Google GenAI client."""
+        try:
+            # Check if this is for Vertex AI (enterprise) or Gemini API (developer)
+            use_vertex_ai = self.config.provider_options.get("use_vertex_ai", False)
+
+            if use_vertex_ai:
+                # For Vertex AI
+                project_id = self.config.provider_options.get("project_id")
+                location = self.config.provider_options.get("location", "us-central1")
+
+                if not project_id:
+                    raise ModelAPIError("project_id is required for Vertex AI usage")
+
+                self.client = genai.Client(
+                    vertexai=True,
+                    project=project_id,
+                    location=location
+                )
+                logger.debug(f"✅ Google Vertex AI client created for project {project_id}")
+            else:
+                # For Gemini Developer API
+                self.client = genai.Client(api_key=self.api_key)
+                logger.debug("✅ Google Gemini API client created")
+
+        except Exception as e:
+            logger.error(f"Failed to create Google client: {e}")
+            raise ModelAPIError(f"Failed to initialize Google client: {str(e)}") from e
 
     @classmethod
     def get_provider_name(cls) -> str:
-        return "google"
+        return "googleai"
 
     @classmethod
     def validate_config(cls, config: ModelConfig) -> None:
+        """Validate Google-specific configuration."""
         if not config.model_id:
-            raise ValueError("GoogleProvider: 'model_id' (e.g., 'gemini-pro') is required in ModelConfig.")
+            raise ValueError("GoogleProvider: 'model_id' (e.g., 'gemini-2.0-flash-001') is required in ModelConfig.")
 
-    def _prepare_generation_config(self, request: ModelRequest) -> Optional[genai.types.GenerationConfig]:
-        gen_config_params = {}
-        if request.max_tokens is not None or self.config.max_tokens is not None:
-            gen_config_params[
-                "max_output_tokens"] = request.max_tokens if request.max_tokens is not None else self.config.max_tokens
+        # Warn about unknown models
+        if config.model_id not in cls.KNOWN_MODELS:
+            logger.warning(f"Unknown Google model: {config.model_id}. Proceeding anyway.")
 
-        effective_temp = request.temperature if request.temperature is not None else self.config.temperature
-        if effective_temp is not None:
-            gen_config_params["temperature"] = effective_temp
+        # Validate Vertex AI specific options
+        if config.provider_options.get("use_vertex_ai") and not config.provider_options.get("project_id"):
+            raise ValueError("project_id is required when use_vertex_ai is True")
 
-        if "top_p" in self.config.provider_options:
-            gen_config_params["top_p"] = self.config.provider_options["top_p"]
-        if "top_k" in self.config.provider_options:
-            gen_config_params["top_k"] = self.config.provider_options["top_k"]
+    def _apply_rate_limit(self) -> None:
+        """Apply rate limiting."""
+        current_time = time.time()
+        elapsed = current_time - self.last_request_time
 
-        if "top_p" in request.kwargs:
-            gen_config_params["top_p"] = request.kwargs["top_p"]
-        if "top_k" in request.kwargs:
-            gen_config_params["top_k"] = request.kwargs["top_k"]
+        if elapsed < self.min_request_interval:
+            sleep_time = self.min_request_interval - elapsed
+            logger.debug(f"Rate limiting: sleeping {sleep_time:.2f}s")
+            time.sleep(sleep_time)
 
-        if "stop_sequences" in request.kwargs and isinstance(request.kwargs["stop_sequences"], list):
-            gen_config_params["stop_sequences"] = request.kwargs["stop_sequences"]
+        self.last_request_time = time.time()
 
-        return genai.types.GenerationConfig(**gen_config_params) if gen_config_params else None
+    def _prepare_content(self, request: ModelRequest) -> str:
+        """Prepare content for Google API."""
+        content_parts = []
 
-    def _parse_gemini_response(self, gemini_response) -> str:
-        """Helper to parse the response from Gemini model."""
-        try:
-            if gemini_response.parts:
-                return "".join(part.text for part in gemini_response.parts if hasattr(part, 'text'))
-            elif hasattr(gemini_response, 'text'):
-                return gemini_response.text
-            else:
-                if hasattr(gemini_response, 'prompt_feedback') and \
-                        gemini_response.prompt_feedback.block_reason:
-                    reason = gemini_response.prompt_feedback.block_reason
-                    msg = f"Content generation blocked by Gemini API. Reason: {reason}."
-                    if hasattr(gemini_response.prompt_feedback, 'block_reason_message') and \
-                            gemini_response.prompt_feedback.block_reason_message:
-                        msg += f" Message: {gemini_response.prompt_feedback.block_reason_message}"
-                    logger.warning(msg)
-                    return msg
-                return ""
-        except Exception as e:
-            logger.error(f"GoogleProvider: Error parsing Gemini response content: {e}", exc_info=True)
-            return f"Error parsing Gemini response: {str(e)}"
+        # Add system instruction as part of content if provided
+        if request.system_prompt:
+            content_parts.append(f"System Instructions: {request.system_prompt}\n\n")
+
+        # Add the main prompt
+        content_parts.append(request.prompt)
+
+        return "".join(content_parts)
+
+    def _prepare_config(self, request: ModelRequest) -> types.GenerateContentConfig:
+        """Prepare GenerateContentConfig for Google API."""
+        # Get effective temperature and max_tokens
+        temperature = request.temperature if request.temperature is not None else self.config.temperature
+        max_tokens = request.max_tokens if request.max_tokens is not None else self.config.max_tokens
+
+        config_kwargs = {
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+        }
+
+        # Add system instruction if provided
+        if request.system_prompt:
+            config_kwargs["system_instruction"] = request.system_prompt
+
+        # Add any provider-specific options
+        for key, value in self.config.provider_options.items():
+            if key not in ["use_vertex_ai", "project_id", "location"]:  # Skip client setup options
+                config_kwargs[key] = value
+
+        return types.GenerateContentConfig(**config_kwargs)
 
     def generate(self, request: ModelRequest) -> ModelResponse:
-        if not self.model_client:
-            raise ModelAPIError("GoogleProvider: Model client not initialized.")
+        """Generate response using Google GenAI API."""
+        if not self.client:
+            raise ModelAPIError("Google client not initialized. Call _setup() first.")
 
+        self._apply_rate_limit()
+
+        content = self._prepare_content(request)
+        config = self._prepare_config(request)
         start_time = time.time()
-        error_content: Optional[str] = None
-        response_text: str = ""
-        usage_data: Optional[Dict[str, int]] = None
 
-        contents_to_send: List[Dict[str, Any]] = []
-        if request.messages:
-            for msg in request.messages:
-                role = msg.get("role")
-                if role == "assistant":
-                    role = "model"
-                if role not in ["user", "model"]:
-                    logger.warning(f"GoogleProvider: Skipping message with unsupported role: {role}")
-                    continue
-                contents_to_send.append({"role": role, "parts": [{"text": msg.get("content", "")}]})
-            if not contents_to_send and request.prompt:
-                contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-        else:
-            contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-
-        if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
-            return ModelResponse(
-                content="",
-                model_id=self.config.model_id,
-                provider=self.get_provider_name(),
-                error=APIErrorDetail(message="Empty prompt provided to GoogleProvider.", type="user_error")
-            )
-
-        gen_config = self._prepare_generation_config(request)
+        response_content = ""
+        usage_data = {}
+        error_detail = None
 
         try:
-            api_response = self.model_client.generate_content(
-                contents=contents_to_send,
-                generation_config=gen_config,
-            )
-            response_text = self._parse_gemini_response(api_response)
+            logger.debug(f"Making Google API request to {self.config.model_id}")
 
-            if hasattr(api_response, 'usage_metadata') and api_response.usage_metadata:
+            response = self.client.models.generate_content(
+                model=self.config.model_id,
+                contents=content,
+                config=config
+            )
+
+            # Extract content using the .text property
+            response_content = response.text or ""
+
+            # Try to extract usage information if available
+            if hasattr(response, 'usage') and response.usage:
                 usage_data = {
-                    "input_tokens": api_response.usage_metadata.prompt_token_count,
-                    "output_tokens": api_response.usage_metadata.candidates_token_count
+                    "input_tokens": getattr(response.usage, 'prompt_tokens', 0),
+                    "output_tokens": getattr(response.usage, 'completion_tokens', 0),
+                    "total_tokens": getattr(response.usage, 'total_tokens', 0)
                 }
 
+            logger.debug(f"✅ Google API request successful, response length: {len(response_content)}")
+
         except Exception as e:
-            logger.error(f"GoogleProvider: Error during Gemini API call: {e}", exc_info=True)
-            error_message = str(e)
-            error_type = "api_error"
-            error_code = None # Google's exceptions might have codes, but not easily accessible for all
+            error_message = str(e).lower()
 
-            if isinstance(e, genai.types.generation_types.BlockedPromptException):
-                error_message = "Content generation blocked by Google API due to prompt safety."
-                error_type = "blocked_prompt_error"
-            elif isinstance(e, genai.types.generation_types.StopCandidateException):
-                 error_message = "Content generation stopped by Google API due to safety settings on response."
-                 error_type = "blocked_response_error"
-            elif "API key not valid" in str(e):
-                error_message = "Google API key not valid. Please check your key."
-                error_type = "authentication_error"
-            elif "permission" in str(e).lower() or "denied" in str(e).lower():
-                error_message = f"Permission denied by Google API: {str(e)}"
-                error_type = "permission_error"
-            # Add more specific Google API error types if needed
-
-            error_detail = APIErrorDetail(message=error_message, type=error_type, code=error_code)
+            if "api_key" in error_message or "authentication" in error_message:
+                error_detail = APIErrorDetail(
+                    message="Google authentication failed. Check API key.",
+                    type="authentication_error",
+                    code="401"
+                )
+                raise ModelAPIError(error_detail.message) from e
+            elif "quota" in error_message or "rate" in error_message:
+                error_detail = APIErrorDetail(
+                    message="Google API rate limit or quota exceeded",
+                    type="rate_limit_error",
+                    code="429"
+                )
+                raise ModelAPIRateLimitError(error_detail.message) from e
+            elif "connection" in error_message or "network" in error_message:
+                error_detail = APIErrorDetail(
+                    message=f"Google API connection failed: {str(e)}",
+                    type="connection_error"
+                )
+                raise ModelAPIConnectionError(error_detail.message) from e
+            else:
+                error_detail = APIErrorDetail(
+                    message=f"Google API error: {str(e)}",
+                    type="api_error"
+                )
+                logger.exception("Google API error")
+                raise ModelAPIError(error_detail.message) from e
 
         latency = time.time() - start_time
+
         return ModelResponse(
-            content=response_text,
+            content=response_content,
             model_id=self.config.model_id,
             provider=self.get_provider_name(),
             usage=usage_data,
-            metadata={"latency_seconds": latency}, # Consider removing if latency field in ModelResponse is sufficient
+            metadata={"latency_seconds": latency},
             error=error_detail,
             latency=latency
         )
 
     async def agenerate(self, request: ModelRequest) -> ModelResponse:
-        if not self.model_client:
-            raise ModelAPIError("GoogleProvider: Model client not initialized.")
-
-        start_time = time.time()
-        error_detail: Optional[APIErrorDetail] = None
-        response_text: str = ""
-        usage_data: Optional[Dict[str, int]] = None
-
-        contents_to_send: List[Dict[str, Any]] = []
-        if request.messages:
-            for msg in request.messages:
-                role = msg.get("role")
-                if role == "assistant":
-                    role = "model"
-                if role not in ["user", "model"]:
-                    continue
-                contents_to_send.append({"role": role, "parts": [{"text": msg.get("content", "")}]})
-            if not contents_to_send and request.prompt:
-                contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-        else:
-            contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-
-        if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
+        """Async version using asyncio.to_thread."""
+        try:
+            logger.debug(f"Running async Google API request for {self.config.model_id}")
+            return await asyncio.to_thread(self.generate, request)
+        except Exception as e:
+            logger.error(f"Async Google generate error: {e}")
             return ModelResponse(
                 content="",
                 model_id=self.config.model_id,
                 provider=self.get_provider_name(),
-                error=APIErrorDetail(message="Empty prompt provided to GoogleProvider.", type="user_error")
+                error=APIErrorDetail(
+                    message=f"Async execution error: {str(e)}",
+                    type="async_error"
+                )
             )
-
-        gen_config = self._prepare_generation_config(request)
-
-        try:
-            api_response = await self.model_client.generate_content_async(
-                contents=contents_to_send,
-                generation_config=gen_config,
-            )
-            response_text = self._parse_gemini_response(api_response)
-            if hasattr(api_response, 'usage_metadata') and api_response.usage_metadata:
-                usage_data = {
-                    "input_tokens": api_response.usage_metadata.prompt_token_count,
-                    "output_tokens": api_response.usage_metadata.candidates_token_count
-                }
-        except Exception as e:
-            logger.error(f"GoogleProvider: Error during async Gemini API call: {e}", exc_info=True)
-            # Similar error handling as in synchronous generate
-            error_message = str(e)
-            error_type = "api_error"
-            error_code = None
-            if isinstance(e, genai.types.generation_types.BlockedPromptException):
-                error_message = "Content generation blocked by Google API due to prompt safety."
-                error_type = "blocked_prompt_error"
-            elif isinstance(e, genai.types.generation_types.StopCandidateException):
-                 error_message = "Content generation stopped by Google API due to safety settings on response."
-                 error_type = "blocked_response_error"
-            elif "API key not valid" in str(e):
-                error_message = "Google API key not valid. Please check your key."
-                error_type = "authentication_error"
-            elif "permission" in str(e).lower() or "denied" in str(e).lower():
-                error_message = f"Permission denied by Google API: {str(e)}"
-                error_type = "permission_error"
-            error_detail = APIErrorDetail(message=error_message, type=error_type, code=error_code)
-
-        latency = time.time() - start_time
-        return ModelResponse(
-            content=response_text,
-            model_id=self.config.model_id,
-            provider=self.get_provider_name(),
-            usage=usage_data,
-            metadata={"latency_seconds": latency}, # Consider removing
-            error=error_detail,
-            latency=latency
-        )
 
     def stream(self, request: ModelRequest) -> Generator[str, None, None]:
-        if not self.model_client:
-            # This case should ideally not yield an error string directly,
-            # but ModelResponse is not suitable for a generator's immediate error.
-            # For now, this remains, but a more robust solution might involve
-            # how the UnifiedModelAPI handles stream setup failures.
-            yield "ERROR: GoogleProvider: Model client not initialized."
-            # raise ModelAPIError("GoogleProvider: Model client not initialized.") # Alternative
-            return
+        """Streaming generation for Google."""
+        if not self.client:
+            raise ModelAPIError("Google client not initialized. Call _setup() first.")
 
-        contents_to_send: List[Dict[str, Any]] = []
-        if request.messages:
-            for msg in request.messages:
-                role = msg.get("role")
-                if role == "assistant":
-                    role = "model"
-                if role not in ["user", "model"]:
-                    continue
-                contents_to_send.append({"role": role, "parts": [{"text": msg.get("content", "")}]})
-            if not contents_to_send and request.prompt:
-                contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-        else:
-            contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-
-        if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
-            # Similar to above, direct error yield.
-            yield "ERROR: APIErrorDetail: Empty prompt provided to GoogleProvider."
-            return
-
-        gen_config = self._prepare_generation_config(request)
+        content = self._prepare_content(request)
+        config = self._prepare_config(request)
 
         try:
-            stream_response = self.model_client.generate_content(
-                contents=contents_to_send,
-                generation_config=gen_config,
-                stream=True
-            )
-            for chunk in stream_response:
-                parsed_content = self._parse_gemini_response(chunk)
-                # Check if parsed_content itself indicates an error (e.g., from _parse_gemini_response for blocked content)
-                if "Content generation blocked" in parsed_content: # Heuristic
-                    # Yielding an error detail as string here is tricky.
-                    # The caller of stream expects string content or string errors.
-                    yield f"ERROR: {parsed_content}" # Send the error message from parsing
-                    return # Stop streaming
-                yield parsed_content
-        except Exception as e:
-            logger.error(f"GoogleProvider: Error during streaming Gemini API call: {e}", exc_info=True)
-            # Constructing APIErrorDetail here, but yielding its message.
-            error_message = str(e)
-            error_type = "api_error"
-            # (Similar logic as in generate/agenerate for specific Google exceptions if applicable to stream)
-            # For simplicity, using a generic error message for stream exceptions for now.
-            yield f"ERROR: APIErrorDetail: {error_message}"
+            logger.debug(f"Starting Google streaming for {self.config.model_id}")
 
+            # Use the streaming method
+            stream = self.client.models.generate_content_stream(
+                model=self.config.model_id,
+                contents=content,
+                config=config
+            )
+
+            for chunk in stream:
+                if hasattr(chunk, 'text') and chunk.text:
+                    yield chunk.text
+
+        except Exception as e:
+            logger.error(f"Google streaming error: {e}")
+            yield f"ERROR: {str(e)}"
 
     async def astream(self, request: ModelRequest) -> AsyncGenerator[str, None]:
-        if not self.model_client:
-            # Similar to sync stream, direct error yield for now.
-            yield "ERROR: GoogleProvider: Model client not initialized."
-            # raise ModelAPIError("GoogleProvider: Model client not initialized.")
-            return
-
-        contents_to_send: List[Dict[str, Any]] = []
-        if request.messages:
-            for msg in request.messages:
-                role = msg.get("role")
-                if role == "assistant":
-                    role = "model"
-                if role not in ["user", "model"]:
-                    continue
-                contents_to_send.append({"role": role, "parts": [{"text": msg.get("content", "")}]})
-            if not contents_to_send and request.prompt:
-                contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-        else:
-            contents_to_send = [{"role": "user", "parts": [{"text": request.prompt}]}]
-
-        if not contents_to_send or not contents_to_send[0]["parts"][0]["text"]:
-            yield "ERROR: APIErrorDetail: Empty prompt provided to GoogleProvider."
-            return
-
-        gen_config = self._prepare_generation_config(request)
-
+        """Async streaming generation for Google."""
         try:
-            async_stream_response = await self.model_client.generate_content_async(
-                contents=contents_to_send,
-                generation_config=gen_config,
-                stream=True
-            )
-            async for chunk in async_stream_response:
-                parsed_content = self._parse_gemini_response(chunk)
-                if "Content generation blocked" in parsed_content: # Heuristic
-                    yield f"ERROR: {parsed_content}"
-                    return # Stop streaming
-                yield parsed_content
+            logger.debug(f"Starting async Google streaming for {self.config.model_id}")
+
+            # Since Google's new SDK might not have native async streaming,
+            # we'll run the sync streaming in a thread
+            def _sync_stream():
+                return list(self.stream(request))
+
+            chunks = await asyncio.to_thread(_sync_stream)
+            for chunk in chunks:
+                yield chunk
+
         except Exception as e:
-            logger.error(f"GoogleProvider: Error during async streaming Gemini API call: {e}", exc_info=True)
-            error_message = str(e)
-            # (Similar logic for specific Google exceptions if applicable)
-            yield f"ERROR: APIErrorDetail: {error_message}"
+            logger.error(f"Async Google streaming error: {e}")
+            yield f"ERROR: {str(e)}"
+
+    def __del__(self):
+        """Cleanup on deletion."""
+        # Google client doesn't require explicit cleanup
+        pass

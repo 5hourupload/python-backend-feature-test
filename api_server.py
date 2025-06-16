@@ -1705,6 +1705,25 @@ async def test_model_config(request: ModelConfigTestRequest):
             }
         }
 
+
+@app.get("/api/providers")
+async def get_providers():
+    """Get simple list of available provider names"""
+    try:
+        unified_api = get_unified_api()
+        providers = unified_api.list_providers()
+
+        return {
+            "success": True,
+            "providers": providers
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving providers: {e}")
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
 @app.get("/api")
 def api_root():
     """API root endpoint for health checks."""
