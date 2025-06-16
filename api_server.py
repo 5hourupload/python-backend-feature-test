@@ -822,7 +822,10 @@ async def process_pdf_with_langchain(content: bytes) -> List[Dict[str, Any]]:
 
 @rag_router.post("/upload-pdf")
 async def upload_pdf(file: UploadFile = File(...)):
-    """Upload a PDF document to the RAG knowledge base."""
+    """
+    Upload a PDF document to the RAG knowledge base.
+    Uses the original working pattern with proper connection management.
+    """
     try:
         collection_name = "ComplyAI_Direct"
         pdf_content = await file.read()
@@ -850,39 +853,50 @@ async def upload_pdf(file: UploadFile = File(...)):
         ids = [i for i in range(len(docs))]
         texts = [doc.page_content for doc in docs]
 
-        # Milvus collection setup for PDF upload
-        from pymilvus import FieldSchema, CollectionSchema, DataType, connections, Collection, utility
-        from framework.utils.container_utils import get_service_host
+        # Use existing Milvus connection manager instead of creating new connection
+        from pymilvus import FieldSchema, CollectionSchema, DataType, Collection, utility
 
-        milvus_host_lc = os.getenv("MILVUS_HOST", "localhost")
-        milvus_port_lc = os.getenv("MILVUS_PORT", "19530")
+        logger.info(f"Managing collection '{collection_name}' using the existing Milvus connection manager.")
 
-        logger.info(f"Managing collection '{collection_name}' using the global 'default' Milvus connection.")
+        # Check if connection manager is connected
+        if not milvus_manager.is_connected:
+            logger.error("Milvus connection manager is not connected for PDF upload.")
+            logger.warning("Attempting to establish Milvus connection through connection manager...")
 
-        # Verify the global 'default' connection is available
-        if "default" not in connections.list_connections():
-            logger.error("Milvus 'default' connection is not available for PDF upload.")
-            milvus_host_global = get_service_host("milvus", "localhost")
-            milvus_port_global = os.environ.get("MILVUS_PORT", "19530")
-            logger.warning(
-                f"Attempting to re-establish Milvus 'default' connection to {milvus_host_global}:{milvus_port_global}")
-            try:
-                connections.connect("default", host=milvus_host_global, port=milvus_port_global)
-                logger.info(f"Successfully re-established Milvus 'default' connection.")
-            except Exception as recon_e:
-                logger.error(f"Failed to re-establish Milvus 'default' connection: {recon_e}")
-                raise HTTPException(status_code=500, detail=f"Milvus connection failed: {recon_e}")
-        else:
-            logger.info(f"Confirmed global 'default' Milvus connection is active for collection '{collection_name}'.")
+            # Try to connect using the connection manager
+            connection_success = milvus_manager.connect(max_retries=3, retry_delay=2.0)
+
+            if not connection_success:
+                logger.error("Failed to establish Milvus connection through connection manager")
+                raise HTTPException(
+                    status_code=500,
+                    detail="Milvus connection failed: Unable to connect to Milvus server. Please ensure Milvus is running."
+                )
+
+            logger.info("Successfully established Milvus connection through connection manager.")
+
+        # Verify connection is active and use connection manager's alias
+        connection_alias = milvus_manager.connection_alias
+        try:
+            # Test the connection by listing collections
+            existing_collections = utility.list_collections(using=connection_alias)
+            logger.info(
+                f"Confirmed Milvus connection is active. Found {len(existing_collections)} existing collections.")
+        except Exception as test_e:
+            logger.error(f"Milvus connection test failed: {test_e}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Milvus connection test failed: {test_e}"
+            )
 
         # Check if collection exists and create if not
-        if utility.has_collection(collection_name, using="default"):
+        if utility.has_collection(collection_name, using=connection_alias):
             logger.info(f"Collection '{collection_name}' already exists. Dropping it for a fresh upload.")
-            utility.drop_collection(collection_name, using="default")
+            utility.drop_collection(collection_name, using=connection_alias)
         else:
             logger.info(f"Collection '{collection_name}' does not exist. It will be created.")
 
-        # Define schema
+        # Define schema - using the original working schema
         fields = [
             FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
             FieldSchema(name="metadata", dtype=DataType.VARCHAR, max_length=600),
@@ -892,16 +906,16 @@ async def upload_pdf(file: UploadFile = File(...)):
         # Create schema
         schema = CollectionSchema(fields=fields, description="PDF content collection")
 
-        # Create collection
+        # Create collection using the connection manager's alias
         milvus_collection = Collection(
             name=collection_name,
             schema=schema,
-            using="default",
+            using=connection_alias,
             shards_num=2
         )
         logger.info(f"Created new collection: '{collection_name}'.")
 
-        # Insert data
+        # Insert data - using the original working pattern
         entities = [ids, texts, embeddings]
         insert_result = milvus_collection.insert(entities)
         logger.info(f"Insertion result for '{collection_name}': {insert_result}")
@@ -914,31 +928,39 @@ async def upload_pdf(file: UploadFile = File(...)):
                 "metric_type": "L2",
                 "params": {"nlist": 128}
             },
-            using="default"
+            using=connection_alias
         )
         logger.info(f"Created index on vector field for collection '{collection_name}'.")
 
         # Load collection to memory for searching
-        milvus_collection.load(using="default")
+        milvus_collection.load(using=connection_alias)
         logger.info(f"Collection '{collection_name}' loaded into memory.")
 
-        # Update the global vector_store
+        # Update the global vector_store using connection manager settings
         global vector_store
         embeddings_model_instance = get_embeddings_model()
+
+        # Use connection manager's host and port info (no alias in connection_args)
+        milvus_host = milvus_manager.host or "localhost"
+        milvus_port = milvus_manager.port or "19530"
+
         vector_store = MilvusVectorStore(
             embedding_function=embeddings_model_instance,
             collection_name=collection_name,
-            connection_args={"host": milvus_host_lc, "port": milvus_port_lc, "alias": "default"},
-            text_field="metadata"
+            connection_args={"host": milvus_host, "port": milvus_port},
+            text_field="metadata"  # Original pattern uses "metadata" as text field
         )
-        logger.info(f"Global vector_store updated to use collection '{collection_name}'.")
+        logger.info(f"Global vector_store updated to use collection '{collection_name}' with {len(texts)} documents.")
 
-        return {"status": "success", "inserted": len(ids)}
+        return {"status": "success", "inserted": len(texts), "collection": collection_name}
 
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
     except Exception as e:
         logger.error(f"Error uploading PDF: {e}")
         logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=f"PDF upload failed: {str(e)}")
 
 
 # Add RAG router to the app
