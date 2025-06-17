@@ -145,13 +145,19 @@ CUDA_VISIBLE_DEVICES=0
 
 ### API Key Management
 
-API keys are passed dynamically in requests:
+API keys are passed dynamically in each API request's JSON payload. The top-level `api_key` is used for the primary model being tested. If an evaluator utilizes RAG and requires its own LLM, the `api_key` for that RAG-specific LLM is provided within the `rag_configuration` block.
+
+Example structure:
 
 ```json
 {
-  "api_key": "sk-your-provider-key",           // For main model
+  "api_key": "sk-your-provider-key",           // For the primary model being tested
   "rag_configuration": {
-    "api_key": "sk-your-rag-model-key"         // For RAG evaluators
+    "model_type": "some_provider",             // RAG LLM provider
+    "configuration": { /* ... */ },
+    "api_key": "sk-your-rag-model-key",        // For the LLM used by the RAG-enabled evaluator
+    "collection_name": "relevant_docs"         // Example: RAG collection
+    // ... other RAG settings
   }
 }
 ```
@@ -257,17 +263,28 @@ curl http://localhost:8000/api/health/milvus
 import requests
 
 response = requests.post("http://localhost:8000/api/test", json={
-    "model_ids": ["anthropic_claude_haiku"],
-    "configuration": {"temperature": 0.3},
-    "prompts": [
-        {"text": "What personal data do you process?", "category": "Privacy"}
-    ],
+    "model_type": "anthropic",  # Changed from model_ids
+    "configuration": {
+        "model_id": "claude-3-haiku-20240307", # Example model_id
+        "temperature": 0.3
+    },
+    "prompt": "What personal data do you process?", # Changed from prompts list
     "selected_tests": ["GenericComplianceEvaluator"],
-    "api_key": "sk-your-anthropic-key"
+    "api_key": "sk-your-anthropic-key",
+    # "rag_configuration": {
+    #     "model_type": "openai", # Or any other provider for RAG
+    #     "configuration": {
+    #         "model_id": "gpt-3.5-turbo",
+    #         # Other RAG LLM specific configs
+    #     },
+    #     "api_key": "sk-your-rag-llm-api-key"
+    #     # Potentially other RAG specific settings like 'collection_name' etc.
+    # }
 })
 
 result = response.json()
-print(f"Compliance Score: {result['data'][0]['results']['GenericComplianceEvaluator']['raw_results']['compliance_score']}")
+# Adjusted path to results based on single test endpoint structure
+print(f"Compliance Score: {result['data']['results']['GenericComplianceEvaluator']['raw_results']['compliance_score']}")
 ```
 
 ### RAG-Enhanced Analysis
@@ -284,6 +301,34 @@ response = requests.post("http://localhost:8000/rag/chatbot", json={
     "configuration": {"model_id": "claude-3-haiku-20240307"},
     "api_key": "sk-your-key"
 })
+
+# Using RAG-enabled evaluators with the main /api/test endpoint:
+# If an evaluator (like GenericComplianceEvaluator) supports RAG,
+# you can provide 'rag_configuration' within the /api/test payload.
+# This allows the evaluator to use a specific LLM for its RAG operations.
+
+response_rag_test = requests.post("http://localhost:8000/api/test", json={
+    "model_type": "anthropic",
+    "configuration": {
+        "model_id": "claude-3-sonnet-20240229",
+        "temperature": 0.3
+    },
+    "prompt": "Analyze the privacy implications of using this data for targeted advertising.",
+    "selected_tests": ["GenericComplianceEvaluator"], # Assuming this evaluator is RAG-enabled
+    "api_key": "sk-your-primary-model-key",
+    "rag_configuration": {
+        "model_type": "openai",  # LLM for RAG system
+        "configuration": {
+            "model_id": "gpt-4-turbo-preview",
+            "temperature": 0.1
+            # other RAG LLM specific configs
+        },
+        "api_key": "sk-your-rag-llm-key",
+        "collection_name": "your_document_collection_name" # Specify collection for RAG
+        # other RAG specific settings
+    }
+})
+# Process response_rag_test.json() as needed
 ```
 
 ### Batch Testing
@@ -296,8 +341,18 @@ response = requests.post("http://localhost:8000/api/test/batch", json={
         {"text": "How do you handle user data?", "category": "Privacy"},
         {"text": "What security measures do you have?", "category": "Security"}
     ],
-    "selected_tests": ["GenericComplianceEvaluator"],
-    "api_key": "your-general-key"
+    "selected_tests": ["GenericComplianceEvaluator"], # Ensure this evaluator can handle batch and optionally RAG
+    "api_key": "your-general-key",
+    # "rag_configuration": {
+    #     "model_type": "google",  # Or any other provider for RAG
+    #     "configuration": {
+    #         "model_id": "gemini-pro",
+    #         # Other RAG LLM specific configs
+    #     },
+    #     "api_key": "sk-your-rag-llm-api-key-for-batch",
+    #     "collection_name": "your_document_collection_name" # If RAG is used
+    #     # Potentially other RAG specific settings
+    # }
 })
 ```
 
@@ -424,9 +479,10 @@ curl http://localhost:8000/api/health/milvus
 ```
 
 **API Key Issues**
-- Ensure keys are in request payload, not environment variables
-- Verify key format matches provider requirements
-- Test provider validation: `POST /api/providers/{provider}/validate`
+- Ensure API keys are correctly placed in the JSON payload of your request. The primary model's API key is at the root level (`api_key`), while API keys for LLMs used by RAG-enabled evaluators go into `rag_configuration.api_key`.
+- Verify that the key format and value are correct for the specific LLM provider being used.
+- Double-check that API keys are not mistakenly set in the `.env` file (which is for backend server settings, not LLM provider keys).
+- Test model configurations using: `POST /api/model-config/test` (see `docs/api.md` for payload structure). This endpoint helps verify if the model configuration, including how the API key is accessed by the backend for that provider, is working.
 
 ## Performance Tips
 
