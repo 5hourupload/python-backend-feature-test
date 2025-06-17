@@ -342,12 +342,15 @@ anthropic_config = config_manager.get_provider_config("anthropic")
 While the system primarily expects API keys in request payloads, it can fall back to environment variables:
 
 ```python
-# The system primarily expects API keys to be explicitly provided within the `ModelConfig` for each request.
-# Avoid relying on environment variables for API keys in production or shared environments
-# to ensure clarity and prevent unintended key usage.
-# For local development convenience, individual provider implementations *might* include a fallback
-# to environment variables if an API key is not found in the ModelConfig, but this is not the recommended approach.
-# Always refer to the specific provider's `validate_config` method and its documentation.
+# The system is designed for API keys to be explicitly provided within the `ModelConfig` for each request.
+# This is the standard and strongly recommended method for all environments, including development,
+# as it aligns with the API server's expectation of receiving keys in request payloads.
+# Avoid relying on environment variables for LLM provider API keys to ensure clarity, security, and prevent unintended key usage.
+# While individual provider implementations *could* theoretically include a fallback to environment variables
+# if an API key is not found in `ModelConfig`, this is discouraged and not part of the core API design.
+# For backend-specific configurations (like Milvus connection details or an optional global `HF_TOKEN` for model downloads),
+# the `.env` file is appropriate. For LLM provider authentication, always pass keys via `ModelConfig` in requests.
+# Refer to specific provider documentation for any unique, non-standard behaviors, but prioritize payload-based key provision.
 ```
 
 ## Built-in Providers

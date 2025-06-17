@@ -132,10 +132,15 @@ PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:512
 curl -X POST http://localhost:8000/api/test \
   -H "Content-Type: application/json" \
   -d '{
-    "model_ids": ["anthropic_claude_haiku"],
-    "api_key": "sk-your-api-key-here",
-    "prompts": [{"text": "Hello", "category": "General"}],
-    "selected_tests": ["GenericComplianceEvaluator"]
+    "model_type": "anthropic",
+    "configuration": {
+      "model_id": "claude-3-haiku-20240307",
+      "temperature": 0.3,
+      "max_tokens": 1000
+    },
+    "prompt": "Hello, what data do you collect about me?",
+    "selected_tests": ["GenericComplianceEvaluator"],
+    "api_key": "sk-your-anthropic-key-here"
   }'
 ```
 
