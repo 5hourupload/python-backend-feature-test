@@ -1263,8 +1263,6 @@ async def load_prompts_file(request: PromptLoadRequest):
 
 # In api_server.py - Update the run_test function
 
-# In api_server.py - Update the run_test function to handle api_key correctly
-
 @app.post("/api/test")
 async def run_test(request: TestRequest):
     """Test endpoint with unified API support and proper API key handling."""
@@ -1745,6 +1743,27 @@ async def get_providers():
             "success": False,
             "error": str(e)
         }
+
+
+@app.get("/api/providers/with-aliases")
+async def get_providers_with_aliases():
+    """Get available providers with their known aliases for flexible naming"""
+    try:
+        unified_api = get_unified_api()
+        providers_with_aliases = unified_api.get_providers_with_aliases()
+
+        return {
+            "success": True,
+            "providers": providers_with_aliases,
+            "note": "Use any of these names or aliases when specifying providers in requests"
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving providers with aliases: {e}")
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
 
 @app.get("/api")
 def api_root():

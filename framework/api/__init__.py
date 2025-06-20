@@ -48,20 +48,29 @@ class UnifiedModelAPI:
             if not provider_name_in_dict:
                 raise ValueError("Provider name must be specified in config dict.")
 
+            # Resolve the provider name using flexible resolution
+            resolved_provider_name = self.registry.resolve_provider_name(provider_name_in_dict)
+            
             # Get defaults from ConfigManager for this provider
-            cm_config = self.config_manager.get_provider_config(provider_name_in_dict) or {}
+            cm_config = self.config_manager.get_provider_config(resolved_provider_name) or {}
 
             # Prioritize values from input dict, then ConfigManager, then ModelConfig defaults
             final_config_params = {
-                "api_key": config.get("api_key") or self.config_manager.get_api_key(provider_name_in_dict),
-                "api_url": config.get("api_url") or self.config_manager.get_api_url(provider_name_in_dict),
-                "model_id": config.get("model_id") or self.config_manager.get_default_model(provider_name_in_dict),
+                "api_key": config.get("api_key") or self.config_manager.get_api_key(resolved_provider_name),
+                "api_url": config.get("api_url") or self.config_manager.get_api_url(resolved_provider_name),
+                "model_id": config.get("model_id") or self.config_manager.get_default_model(resolved_provider_name),
                 **cm_config,  # Other defaults from config manager
                 **config  # Overwrite with anything explicitly passed in the dict
             }
+            # Use the resolved provider name instead of the original
+            final_config_params["provider"] = resolved_provider_name
             config_obj = ModelConfig(**final_config_params)
         elif isinstance(config, ModelConfig):
             config_obj = config
+            # Resolve the provider name using flexible resolution
+            resolved_provider_name = self.registry.resolve_provider_name(config_obj.provider)
+            config_obj.provider = resolved_provider_name
+            
             # Ensure API key and URL are populated if not already set in ModelConfig
             if not config_obj.api_key:
                 config_obj.api_key = self.config_manager.get_api_key(config_obj.provider)
@@ -226,13 +235,22 @@ class UnifiedModelAPI:
 
     def get_provider_info(self, provider_name: str) -> Dict[str, Any]:
         """Get information about a specific provider class."""
-        provider_class = self.registry.get_provider(provider_name)
-        return {
-            "name": provider_class.get_provider_name(),
-            "class": provider_class.__name__,
-            "module": provider_class.__module__,
-            "doc": inspect.getdoc(provider_class)
-        }
+        try:
+            resolved_name = self.registry.resolve_provider_name(provider_name)
+            provider_class = self.registry.get_provider(resolved_name)
+            return {
+                "name": provider_class.get_provider_name(),
+                "class": provider_class.__name__,
+                "module": provider_class.__module__,
+                "doc": inspect.getdoc(provider_class),
+                "resolved_from": provider_name if provider_name != resolved_name else None
+            }
+        except ValueError as e:
+            raise ValueError(f"Provider '{provider_name}' not found: {e}")
+
+    def get_providers_with_aliases(self) -> Dict[str, List[str]]:
+        """Get all providers with their known aliases."""
+        return self.registry.list_providers_with_aliases()
 
 
 # Singleton instance of the API manager

@@ -195,7 +195,7 @@ class EvaluatorModelManager:
     def create_evaluation_prompt(self,
                                  base_prompt: str,
                                  test_response: str,
-                                 context_documents: List[str] = None,
+                                 context_documents: Optional[List[str]] = None,
                                  evaluation_criteria: str = None) -> str:
         """
         Create a comprehensive prompt for evaluator LLMs.
@@ -219,8 +219,11 @@ class EvaluatorModelManager:
 
         # Add RAG context if available
         if context_documents:
-            context_text = "\n".join(context_documents)
-            prompt_parts.append(f"Relevant Context:\n{context_text}")
+            # Filter out None values and ensure all are strings
+            filtered_context = [str(doc) for doc in context_documents if doc is not None]
+            if filtered_context:
+                context_text = "\n".join(filtered_context)
+                prompt_parts.append(f"Relevant Context:\n{context_text}")
 
         # Add the original prompt and response
         prompt_parts.append(f"Original Prompt:\n{base_prompt}")
