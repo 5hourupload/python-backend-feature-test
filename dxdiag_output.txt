@@ -1,7 +1,7 @@
 ------------------
 System Information
 ------------------
-      Time of this report: 6/20/2025, 17:57:52
+      Time of this report: 6/24/2025, 11:24:26
              Machine name: 1267847549063
                Machine Id: {69CE3792-C774-489E-987E-BB293921AD94}
          Operating System: Windows 11 Pro 64-bit (10.0, Build 26100) (26100.ge_release.240331-1435)
@@ -12,7 +12,7 @@ System Information
                 Processor: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz (16 CPUs), ~2.4GHz
                    Memory: 65534MB RAM
       Available OS Memory: 65288MB RAM
-                Page File: 31605MB used, 37778MB available
+                Page File: 28182MB used, 41200MB available
               Windows Dir: C:\WINDOWS
           DirectX Version: DirectX 12
       DX Setup Parameters: Not found
@@ -737,6 +737,25 @@ Diagnostics
 
 Windows Error Reporting:
 +++ WER0 +++:
+Fault bucket 1280023475399861723, type 5
+Event Name: RADAR_PRE_LEAK_64
+Response: Not available
+Cab Id: 0
+
+Problem signature:
+P1: Cursor.exe
+P2: 1.1.3.0
+P3: 10.0.26100.2.0.0
+P4: 
+P5: 
+P6: 
+P7: 
+P8: 
+P9: 
+P10: 
+
+
++++ WER1 +++:
 Fault bucket 1226669210384644206, type 5
 Event Name: RADAR_PRE_LEAK_64
 Response: Not available
@@ -755,7 +774,7 @@ P9:
 P10: 
 
 
-+++ WER1 +++:
++++ WER2 +++:
 Fault bucket 1730404441441749307, type 5
 Event Name: MoAppHangXProc
 Response: Not available
@@ -774,7 +793,7 @@ P9: 5.9.2.0
 P10: 
 
 
-+++ WER2 +++:
++++ WER3 +++:
 Fault bucket LKD_0x141_Tdr:C_IMAGE_igdkmd64.sys_GEN9CFL_DX10_PAGEFAULT, type 0
 Event Name: LiveKernelEvent
 Response: Not available
@@ -793,7 +812,7 @@ P9:
 P10: 
 
 
-+++ WER3 +++:
++++ WER4 +++:
 Fault bucket , type 0
 Event Name: LiveKernelEvent
 Response: Not available
@@ -812,7 +831,7 @@ P9:
 P10: 
 
 
-+++ WER4 +++:
++++ WER5 +++:
 Fault bucket 1258320202279550914, type 5
 Event Name: MoAppHang
 Response: Not available
@@ -831,7 +850,7 @@ P9:
 P10: 
 
 
-+++ WER5 +++:
++++ WER6 +++:
 Fault bucket 2130279680919165265, type 5
 Event Name: BEX64
 Response: Not available
@@ -850,7 +869,7 @@ P9: 0000000000000008
 P10: 
 
 
-+++ WER6 +++:
++++ WER7 +++:
 Fault bucket , type 0
 Event Name: BEX64
 Response: Not available
@@ -869,7 +888,7 @@ P9: 0000000000000008
 P10: 
 
 
-+++ WER7 +++:
++++ WER8 +++:
 Fault bucket 1332167645721340685, type 5
 Event Name: MoAppHang
 Response: Not available
@@ -888,7 +907,7 @@ P9:
 P10: 
 
 
-+++ WER8 +++:
++++ WER9 +++:
 Fault bucket 1409027534196326895, type 5
 Event Name: MoAppHang
 Response: Not available
@@ -905,24 +924,5 @@ P7:
 P8: 
 P9: 
 P10: 
-
-
-+++ WER9 +++:
-Fault bucket 1953889397886769688, type 5
-Event Name: UpdateAgentDiag
-Response: Not available
-Cab Id: 0
-
-Problem signature:
-P1: X
-P2: X
-P3: 6
-P4: 0x8000FFFF
-P5: amd64
-P6: 26100
-P7: ge_release
-P8: 26100
-P9: ge_release_svc_im
-P10: 4351
 
 

@@ -1163,6 +1163,7 @@ async def get_models():
 
         # Get available providers from unified API
         providers = unified_api.list_providers()
+        providers_with_aliases = unified_api.get_providers_with_aliases()
         model_info = []
 
         for provider_name in providers:
@@ -1205,12 +1206,23 @@ async def get_models():
                     }
                 }
 
+                # Add the canonical provider
                 model_info.append({
                     "id": provider_name,
                     "name": provider_info.get("name", provider_name),
                     "provider": provider_name,
                     "configuration_options": config_schema
                 })
+
+                # Add aliases for this provider
+                aliases = providers_with_aliases.get(provider_name, [])
+                for alias in aliases:
+                    model_info.append({
+                        "id": alias,
+                        "name": provider_info.get("name", provider_name),
+                        "provider": provider_name,  # Keep the canonical provider name
+                        "configuration_options": config_schema
+                    })
 
             except Exception as e:
                 logger.warning(f"Failed to get info for provider {provider_name}: {e}")
@@ -1456,6 +1468,61 @@ async def get_available_prompt_files():
         }
 
 
+@app.get("/api/prompts")
+async def get_prompts():
+    """Get available prompt files - simplified endpoint for frontend compatibility."""
+    try:
+        # Get path to examples directory, handle different deployment scenarios
+        base_paths = [
+            Path(__file__).parent / "framework" / "examples" / "prompts",  # Local development
+            Path("/app/framework/examples/prompts"),  # Docker container
+            Path("/opt/ai-compliance/examples/prompts")  # Production deployment
+        ]
+
+        # Find first valid path
+        examples_dir = None
+        for path in base_paths:
+            if path.exists() and path.is_dir():
+                examples_dir = path
+                break
+
+        if not examples_dir:
+            return {
+                "success": False,
+                "error": "Examples directory not found"
+            }
+
+        # Get all .txt files in the directory
+        prompt_files = []
+        for file_path in examples_dir.glob("*.txt"):
+            # Verify file is readable
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    # Read first line to verify file is valid
+                    first_line = f.readline()
+
+                prompt_files.append({
+                    "name": file_path.stem,
+                    "path": str(file_path),
+                    "size": file_path.stat().st_size,
+                    "modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
+                })
+            except Exception as e:
+                logger.warning(f"Skipping file {file_path}: {str(e)}")
+                continue
+
+        return {
+            "success": True,
+            "data": sorted(prompt_files, key=lambda x: x["name"])
+        }
+    except Exception as e:
+        logger.error(f"Error getting prompt files: {str(e)}")
+        return {
+            "success": False,
+            "error": f"Error getting prompt files: {str(e)}"
+        }
+
+
 # In api_server.py - Update the run_batch_test function
 
 @app.post("/api/test/batch")
@@ -1562,6 +1629,17 @@ async def run_batch_test(request: dict):
                                     "raw_results": evaluation,
                                     "interpretation": interpretation
                                 }
+
+                                # Post results to backend
+                                await post_results_to_backend(
+                                    model_id=model_id,
+                                    system_id=system_id,
+                                    prompt_text=prompt["text"],
+                                    test_name=test_name,
+                                    score=interpretation.get("score", 0.0),
+                                    result_details=interpretation,
+                                    metadata={"response": prompt_result["response"]}
+                                )
                             except Exception as eval_err:
                                 # Record evaluator error
                                 logger.error(f"Error in evaluator {test_name}: {eval_err}")
@@ -1951,6 +2029,47 @@ def debug_gpu():
             "error": str(e),
             "traceback": traceback.format_exc()
         }
+
+
+async def post_results_to_backend(
+    model_id: int,
+    system_id: int,
+    prompt_text: str,
+    test_name: str,
+    score: float,
+    result_details: dict,
+    metadata: dict
+):
+    """Post test results to the AI Compliance NodeJS backend."""
+    backend_url = os.getenv("AI_COMPLIANCE_BACKEND_URL", "http://localhost:3000/api/test-results")
+    api_key = os.getenv("NODEJS_API_KEY")
+
+    payload = {
+        "model_id": model_id,
+        "system_id": system_id,
+        "test_name": test_name,
+        "score": score,
+        "result": result_details,
+        "metadata": {**metadata, "prompt": prompt_text}
+    }
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}"
+    }
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            async with session.post(backend_url, json=payload, headers=headers) as response:
+                if response.status == 201:
+                    logger.info(f"Successfully posted result for model {model_id}, test {test_name}")
+                else:
+                    error_text = await response.text()
+                    logger.error(
+                        f"Failed to post result for model {model_id}, test {test_name}: {response.status} {error_text}"
+                    )
+        except Exception as e:
+            logger.error(f"Error posting results to backend: {e}")
 
 
 if __name__ == "__main__":
