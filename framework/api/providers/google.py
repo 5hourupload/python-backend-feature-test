@@ -96,8 +96,16 @@ class GoogleProvider(BaseModelProvider):
             # Get client instance
             client = self._get_client(self.config.api_key)
             
-            # Create generation config
-            generation_config = self._create_generation_config(self.config)
+            # Google GenAI configuration - account for thoughts tokens
+            generation_config = {
+                "temperature": self.config.temperature,
+                "top_p": getattr(self.config, 'top_p', 1.0),
+                "top_k": getattr(self.config, 'top_k', None),
+                "candidate_count": 1,
+                # Increase max_tokens significantly for evaluator requests to account for thoughts tokens
+                "max_output_tokens": max(self.config.max_tokens * 2, 4000) if self.config.usage_type.value == "evaluator" else self.config.max_tokens,
+                "stop_sequences": getattr(self.config, 'stop_sequences', None),
+            }
             
             # Generate response using the correct API structure
             start_time = time.time()
@@ -108,23 +116,99 @@ class GoogleProvider(BaseModelProvider):
             )
             end_time = time.time()
             
-            # Extract text content
-            if hasattr(response, 'text'):
-                generated_text = response.text
-            else:
-                raise ModelAPIError("No text content found in response")
+            # Add debugging to understand response structure
+            logger.info(f"🔍 Google API Response Debug:")
+            logger.info(f"   Response type: {type(response)}")
+            logger.info(f"   Has text attr: {hasattr(response, 'text')}")
+            logger.info(f"   Has candidates attr: {hasattr(response, 'candidates')}")
+            logger.info(f"   Has usage_metadata attr: {hasattr(response, 'usage_metadata')}")
+            
+            if hasattr(response, 'candidates'):
+                logger.info(f"   Candidates length: {len(response.candidates) if response.candidates else 0}")
+                if response.candidates:
+                    candidate = response.candidates[0]
+                    logger.info(f"   First candidate type: {type(candidate)}")
+                    logger.info(f"   Candidate has content attr: {hasattr(candidate, 'content')}")
+                    logger.info(f"   Candidate has parts attr: {hasattr(candidate, 'parts')}")
+            
+            # Extract content with better error handling
+            content = None
+            finish_reason = None
+            
+            # Try multiple extraction methods
+            if hasattr(response, 'text') and response.text:
+                content = response.text.strip()
+                logger.info(f"✅ Extracted content via response.text: {len(content)} chars")
+            elif hasattr(response, 'candidates') and response.candidates:
+                candidate = response.candidates[0]
+                finish_reason = getattr(candidate, 'finish_reason', None)
+                
+                logger.info(f"🔍 Candidate finish_reason: {finish_reason}")
+                
+                # Handle specific finish reasons
+                if finish_reason and hasattr(finish_reason, 'name'):
+                    if finish_reason.name == 'MAX_TOKENS':
+                        raise ModelAPIError(
+                            f"Google GenAI hit token limit. Consider increasing max_tokens for evaluator requests. "
+                            f"Current usage: {getattr(response.usage_metadata, 'total_token_count', 'unknown')} tokens"
+                        )
+                    elif finish_reason.name in ['SAFETY', 'BLOCKED']:
+                        raise ModelAPIError(
+                            f"Google GenAI response blocked due to safety filters: {finish_reason.name}"
+                        )
+                
+                # Try to extract from candidate content
+                if hasattr(candidate, 'content') and candidate.content:
+                    if hasattr(candidate.content, 'parts') and candidate.content.parts:
+                        for part in candidate.content.parts:
+                            if hasattr(part, 'text') and part.text:
+                                content = part.text.strip()
+                                logger.info(f"✅ Extracted content via candidate.content.parts[].text: {len(content)} chars")
+                                break
+                    elif hasattr(candidate.content, 'text') and candidate.content.text:
+                        content = candidate.content.text.strip()
+                        logger.info(f"✅ Extracted content via candidate.content.text: {len(content)} chars")
+
+            if not content:
+                # Log detailed response structure for debugging
+                logger.error(f"❌ No text content found in Google response:")
+                logger.error(f"   Response: {response}")
+                logger.error(f"   Candidates: {response.candidates if hasattr(response, 'candidates') else 'None'}")
+                raise ModelAPIError(
+                    "No text content found in Google GenAI response. Check model availability and API configuration."
+                )
             
             # Create usage metadata
             usage = None
             if hasattr(response, 'usage_metadata'):
+                usage_meta = response.usage_metadata
+                logger.info(f"🔍 Google Usage Metadata Debug:")
+                logger.info(f"   Usage metadata type: {type(usage_meta)}")
+                logger.info(f"   Has prompt_token_count: {hasattr(usage_meta, 'prompt_token_count')}")
+                logger.info(f"   Has candidates_token_count: {hasattr(usage_meta, 'candidates_token_count')}")
+                logger.info(f"   Has total_token_count: {hasattr(usage_meta, 'total_token_count')}")
+                
+                prompt_tokens = getattr(usage_meta, 'prompt_token_count', 0)
+                completion_tokens = getattr(usage_meta, 'candidates_token_count', 0)
+                total_tokens = getattr(usage_meta, 'total_token_count', 0)
+                
+                # Handle None values explicitly
+                prompt_tokens = prompt_tokens if prompt_tokens is not None else 0
+                completion_tokens = completion_tokens if completion_tokens is not None else 0
+                total_tokens = total_tokens if total_tokens is not None else 0
+                
+                logger.info(f"   Parsed tokens - Prompt: {prompt_tokens}, Completion: {completion_tokens}, Total: {total_tokens}")
+                
                 usage = {
-                    'prompt_tokens': getattr(response.usage_metadata, 'prompt_token_count', 0),
-                    'completion_tokens': getattr(response.usage_metadata, 'candidates_token_count', 0),
-                    'total_tokens': getattr(response.usage_metadata, 'total_token_count', 0)
+                    'prompt_tokens': prompt_tokens,
+                    'completion_tokens': completion_tokens,
+                    'total_tokens': total_tokens
                 }
+            else:
+                logger.warning("❌ No usage_metadata found in Google response")
             
             return ModelResponse(
-                content=generated_text,
+                content=content,
                 provider="google",
                 model_id=self.config.model_id,
                 usage=usage,

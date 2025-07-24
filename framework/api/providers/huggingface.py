@@ -53,7 +53,12 @@ class HuggingFaceProvider(BaseModelProvider):
             raise ModelAPIError("HuggingFaceProvider: 'model_id' must be specified in ModelConfig.")
 
         # API Key / Token for gated models
-        token = self.config.api_key or os.environ.get("HF_TOKEN")
+        token = self.config.api_key  # Removed environment variable fallback
+        
+        if not token:
+            logger.info(f"No API key provided for HuggingFace model {model_id}. Using public access (may be limited for gated models).")
+        else:
+            logger.info(f"Using API key for HuggingFace model {model_id} (useful for gated models and higher rate limits).")
 
         # Device selection (GPU/CPU)
         device_option = self.config.provider_options.get("device", "auto")

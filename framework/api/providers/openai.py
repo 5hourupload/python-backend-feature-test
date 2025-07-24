@@ -86,29 +86,16 @@ class OpenAIProvider(BaseModelProvider):
 
         if not api_key:
             raise ModelAPIError(
-                "OpenAI API key not found. Please provide api_key in the request."
+                "OpenAI API key is required. Please provide a valid API key.",
+                error_code="MISSING_API_KEY"
             )
 
-        api_key = api_key.strip()
-
-        # Basic validation - ensure it looks like an API key
         if not api_key.startswith('sk-'):
             raise ModelAPIError(
-                "Invalid OpenAI API key format. Key should start with 'sk-'"
+                f"Invalid OpenAI API key format. Expected format: sk-..., got: {api_key[:10]}...",
+                error_code="INVALID_API_KEY_FORMAT"
             )
 
-        if len(api_key) < 20:
-            raise ModelAPIError(
-                "Invalid OpenAI API key format. Key appears to be too short."
-            )
-
-        # Validate standard OpenAI key format
-        if api_key.startswith('sk-proj-') or api_key.startswith('sk-'):
-            logger.debug("✅ Standard OpenAI API key format detected")
-        else:
-            logger.warning(f"⚠️ Unusual API key format: {api_key[:6]}... - attempting to use anyway")
-
-        logger.debug(f"✅ API key validated: {api_key[:10]}...{api_key[-4:]}")
         return api_key
 
     def _create_clients(self) -> None:
@@ -123,12 +110,11 @@ class OpenAIProvider(BaseModelProvider):
 
             self.client = OpenAI(**common_kwargs)
             self.async_client = AsyncOpenAI(**common_kwargs)
-
-            logger.debug(f"✅ OpenAI clients created for {self.api_url}")
-
+            
+            logger.info(f"✅ OpenAI clients created for {self.api_url}")
         except Exception as e:
-            logger.error(f"Failed to create OpenAI clients: {e}")
-            raise ModelAPIError(f"Failed to initialize OpenAI clients: {str(e)}") from e
+            logger.error(f"❌ Failed to create OpenAI clients: {e}")
+            raise ModelAPIError(f"Failed to initialize OpenAI clients: {e}")
 
     @classmethod
     def get_provider_name(cls) -> str:

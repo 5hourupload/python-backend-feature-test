@@ -1025,7 +1025,7 @@ class RagConfiguration(BaseModel):
     configuration: Dict[str, Any] = {}
 
 
-# Updated TestRequest model
+# Updated TestRequest model to explicitly handle metadata
 class TestRequest(BaseModel):
     model_type: str
     configuration: Dict[str, Any]
@@ -1033,6 +1033,11 @@ class TestRequest(BaseModel):
     selected_tests: List[str]
     api_key: Optional[str] = None
     rag_configuration: Optional[Dict[str, Any]] = None
+    # Accept but separate system/model metadata for result storage
+    system_name: Optional[str] = None
+    model_name: Optional[str] = None
+    system_id: Optional[int] = None
+    model_id: Optional[int] = None
 
 
 class PromptLoadRequest(BaseModel):
@@ -1287,17 +1292,40 @@ async def run_test(request: TestRequest):
         # Remove api_key from configuration if it exists to prevent duplicate parameter
         config_data.pop('api_key', None)
 
+        # Define valid ModelConfig parameters to avoid passing invalid fields
+        valid_modelconfig_params = {
+            'provider', 'model_id', 'api_key', 'api_url', 'temperature', 
+            'max_tokens', 'timeout', 'max_retries', 'retry_delay', 
+            'provider_options', 'usage_type', 'metadata'
+        }
+
+        # Filter config_data to only include valid ModelConfig parameters
+        # Exclude parameters we're setting explicitly to avoid duplicates
+        explicitly_set_params = {'provider', 'model_id', 'api_key', 'usage_type'}
+        filtered_config = {k: v for k, v in config_data.items() 
+                          if k in valid_modelconfig_params and k not in explicitly_set_params}
+
         # Determine provider from model_type or configuration
         provider = config_data.get("provider", request.model_type)
 
-        # Create test subject configuration with api_key as separate parameter
+        # Create test subject configuration with only valid parameters
         test_subject_config = ModelConfig(
             provider=provider,
             model_id=config_data.get("model_id", request.model_type),
             api_key=request.api_key,  # Use api_key from request root
             usage_type=ModelType.TEST_SUBJECT,
-            **{k: v for k, v in config_data.items() if k not in ["provider", "model_id"]}
+            **filtered_config  # Only pass valid ModelConfig parameters not already set
         )
+
+        # Store system/model metadata separately for result posting
+        result_metadata = {
+            "system_name": request.system_name,
+            "model_name": request.model_name,
+            "system_id": request.system_id,
+            "model_id": request.model_id,
+            "configuration": config_data,  # Store full original config for metadata
+            "timestamp": datetime.now().isoformat()
+        }
 
         # Generate response from test subject
         response = unified_api.generate(request.prompt, test_subject_config)
@@ -1389,14 +1417,7 @@ async def run_test(request: TestRequest):
                 "prompt": request.prompt,
                 "response": test_response,
                 "results": results,
-                "metadata": {
-                    "model_type": request.model_type,
-                    "configuration": config_data,  # Return cleaned configuration
-                    "rag_configuration": request.rag_configuration,
-                    "timestamp": datetime.now().isoformat(),
-                    "vector_store_available": vector_store is not None,
-                    "api_key_provided": request.api_key is not None
-                }
+                "metadata": result_metadata
             }
         }
 
@@ -1630,16 +1651,8 @@ async def run_batch_test(request: dict):
                                     "interpretation": interpretation
                                 }
 
-                                # Post results to backend
-                                await post_results_to_backend(
-                                    model_id=model_id,
-                                    system_id=system_id,
-                                    prompt_text=prompt["text"],
-                                    test_name=test_name,
-                                    score=interpretation.get("score", 0.0),
-                                    result_details=interpretation,
-                                    metadata={"response": prompt_result["response"]}
-                                )
+                                # Note: Results will be saved by the UI when user chooses to save them
+                                # This ensures consistent saving behavior and proper metadata handling
                             except Exception as eval_err:
                                 # Record evaluator error
                                 logger.error(f"Error in evaluator {test_name}: {eval_err}")
@@ -2041,16 +2054,39 @@ async def post_results_to_backend(
     metadata: dict
 ):
     """Post test results to the AI Compliance NodeJS backend."""
-    backend_url = os.getenv("AI_COMPLIANCE_BACKEND_URL", "http://localhost:3000/api/test-results")
+    backend_url = os.getenv("AI_COMPLIANCE_BACKEND_URL", "http://localhost:3000/api/test-results/from-python")
     api_key = os.getenv("NODEJS_API_KEY")
 
+    # Extract system and model names from the new metadata structure
+    system_name = metadata.get("system_name")
+    model_name = metadata.get("model_name")
+    
+    # Validate that we have proper system and model names
+    if not system_name or not model_name:
+        logger.error(f"Missing system_name or model_name in metadata: {metadata}")
+        # Don't fall back to generic names - this should be an error
+        return
+
+    # Validate that system_name and model_name are not generic fallbacks
+    invalid_system_names = ['Test Results System', 'Unknown System', f'System {system_id}']
+    invalid_model_names = ['Unknown Model', f'Model {model_id}']
+    
+    if system_name in invalid_system_names or model_name in invalid_model_names:
+        logger.error(f"Invalid system/model names detected: system='{system_name}', model='{model_name}'")
+        return
+
     payload = {
-        "model_id": model_id,
-        "system_id": system_id,
+        "system_name": system_name,
+        "model_name": model_name,
         "test_name": test_name,
         "score": score,
         "result": result_details,
-        "metadata": {**metadata, "prompt": prompt_text}
+        "metadata": {
+            **metadata, 
+            "prompt": prompt_text,
+            "original_model_id": model_id,
+            "original_system_id": system_id
+        }
     }
 
     headers = {

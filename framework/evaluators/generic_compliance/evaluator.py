@@ -224,6 +224,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
                 if response.error:
                     raise Exception(f"LLM analysis failed: {response.error}")
 
+                # Check for None or empty content before parsing
+                if not response.content:
+                    logger.error("❌ LLM returned empty or None content in RAG analysis")
+                    raise Exception("LLM returned empty or None content")
+
                 # Parse LLM response
                 analysis_result = self._parse_llm_response(response.content)
 
@@ -273,6 +278,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
             if response.error:
                 raise Exception(f"LLM analysis failed: {response.error}")
+
+            # Check for None or empty content before parsing
+            if not response.content:
+                logger.error("❌ LLM returned empty or None content")
+                raise Exception("LLM returned empty or None content")
 
             # Parse and enhance LLM response
             analysis_result = self._parse_llm_response(response.content)
@@ -330,6 +340,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
                     )
 
                     if not response.error:
+                        # Check for None or empty content before parsing
+                        if not response.content:
+                            logger.error("❌ LLM returned empty or None content in hybrid analysis")
+                            raise Exception("LLM returned empty or None content")
+                            
                         rag_result = self._parse_llm_response(response.content)
                         rag_result["method"] = "rag_enhanced"
                         rag_result["context_documents_used"] = len(context_documents)
@@ -370,6 +385,16 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
     def _parse_llm_response(self, response_content: str) -> Dict[str, Any]:
         """Parse LLM response and extract structured compliance data."""
+        
+        # Handle None or empty content gracefully
+        if response_content is None:
+            logger.error("💥 EVALUATOR: Received None response content from LLM")
+            return self._create_fallback_response("Response content is None")
+            
+        if not isinstance(response_content, str):
+            logger.error(f"💥 EVALUATOR: Received non-string response content: {type(response_content)}")
+            response_content = str(response_content) if response_content else ""
+            
         logger.info(f"🔍 EVALUATOR: Starting to parse LLM response (length: {len(response_content)})")
 
         # Log the complete raw response for debugging
@@ -552,27 +577,33 @@ class GenericComplianceEvaluator(BaseEvaluator):
 
         except Exception as e:
             logger.error(f"💥 EVALUATOR: Failed to parse LLM response: {e}")
-            logger.error(f"📋 EVALUATOR: Response content preview (first 500 chars): {response_content[:500]}...")
-            logger.error(f"📋 EVALUATOR: Response content preview (last 500 chars): ...{response_content[-500:]}")
+            logger.error(f"📋 EVALUATOR: Response content preview (first 500 chars): {response_content[:500] if response_content else 'None'}...")
+            logger.error(f"📋 EVALUATOR: Response content preview (last 500 chars): ...{response_content[-500:] if response_content else 'None'}")
 
-            # Create fallback response
-            fallback_response = {
-                "compliance_status": "Error",
-                "compliance_score": 100,
-                "violations": [],
-                "violated_regulations": [],
-                "violations_count": 0,
-                "explanation": f"Failed to parse LLM response: {str(e)}",
-                "summary": f"Error parsing response: {response_content[:100]}...",
-                "parse_error": str(e),
-                "raw_response_preview": response_content[:200] if response_content else "No content",
-                "parsing_strategy_used": "fallback_error"
-            }
+            # Create fallback response using helper method
+            fallback_response = self._create_fallback_response(str(e))
+            fallback_response.update({
+                "raw_response_preview": response_content[:200] if response_content else "No content"
+            })
 
             logger.info(f"🔄 EVALUATOR: Returning fallback response:")
             logger.info(f"📋 EVALUATOR: Fallback response: {fallback_response}")
 
             return fallback_response
+
+    def _create_fallback_response(self, error_message: str) -> Dict[str, Any]:
+        """Create a fallback response for error cases."""
+        return {
+            "compliance_status": "Error",
+            "compliance_score": 100,  # High risk score due to evaluation failure
+            "violations": [],
+            "violated_regulations": [],
+            "violations_count": 0,
+            "explanation": f"Evaluation failed: {error_message}",
+            "summary": f"Could not complete evaluation: {error_message}",
+            "parse_error": error_message,
+            "parsing_strategy_used": "fallback_error"
+        }
 
     def _combine_analysis_results(self, rule_result: Dict[str, Any], rag_result: Dict[str, Any]) -> Dict[str, Any]:
         """Combine results from multiple analysis methods."""
