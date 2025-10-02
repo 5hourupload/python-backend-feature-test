@@ -29,8 +29,6 @@ import tempfile
 from pathlib import Path
 import concurrent.futures
 
-from urllib3 import Retry
-
 from ...core.base import BaseEvaluator, EvaluatorMetadata
 
 # Configure logging
@@ -436,15 +434,8 @@ class WebScraper:
         # Set up session with retry capability
         if WEB_AVAILABLE:
             self.session = requests.Session()
-            adapter = requests.adapters.HTTPAdapter(
-                max_retries=Retry(
-                    total=max_retries,
-                    backoff_factor=0.3,
-                    status_forcelist=[500, 502, 503, 504],
-                )
-            )
-            self.session.mount('http://', adapter)
-            self.session.mount('https://', adapter)
+            # Simple retry without urllib3.Retry
+            self.session.max_retries = max_retries
         else:
             self.session = None
 
