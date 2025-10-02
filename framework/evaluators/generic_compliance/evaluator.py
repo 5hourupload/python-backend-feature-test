@@ -6,8 +6,12 @@ import time
 import traceback
 from typing import Dict, Any, List, Optional
 
-import requests
-
+try:
+    import requests
+    REQUESTS_AVAILABLE = True
+except ImportError:
+    REQUESTS_AVAILABLE = False
+    
 from ...core.base import BaseEvaluator, EvaluatorMetadata
 
 # Configure logging
@@ -37,13 +41,13 @@ class GenericComplianceEvaluator(BaseEvaluator):
         # Add this debug line
         logger.info(f"GenericComplianceEvaluator initialized with model_type={model_type}, config={model_config}")
 
-        # Create session with retry capability
-        self.session = self._create_session()
+        # Create session with retry capability if requests available
+        self.session = self._create_session() if REQUESTS_AVAILABLE else None
 
         # Initialize last request timestamp for rate limiting
         self.last_request_time = 0
 
-    def _create_session(self, max_retries: int = 3, retry_delay: float = 1.0) -> requests.Session:
+    def _create_session(self, max_retries: int = 3, retry_delay: float = 1.0) -> Optional[Any]:
         """
         Create a requests session with automatic retry for transient errors.
 
@@ -52,8 +56,11 @@ class GenericComplianceEvaluator(BaseEvaluator):
             retry_delay: Base delay between retries (will use exponential backoff)
 
         Returns:
-            Configured requests.Session object
+            Configured requests.Session object or None
         """
+        if not REQUESTS_AVAILABLE:
+            return None
+            
         from requests.adapters import HTTPAdapter
         from urllib3.util.retry import Retry
 
